@@ -204,6 +204,9 @@ async function main() {
     // dependency graph as well as the supervisor entrypoint.
     "packages/server/dist/server/server/exports.js",
     "packages/server/dist/scripts/supervisor-entrypoint.js",
+    // Traced so terminal.js's runtime edges (node-pty, the CLI bin) are verified. The worker
+    // itself runs from the snapshot under terminal-worker/, listed with the inputs below.
+    "packages/server/dist/server/terminal/terminal-worker-process.js",
     "packages/server/dist/server/server/speech/providers/local/worker-process.js",
     ...(traceDesktop
       ? [
