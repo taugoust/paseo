@@ -75,6 +75,9 @@ pi_tests=(
   "Pi tool result"
   "tool images"
   "routes native subagent snapshots"
+  "streams Pi content blocks"
+  "thinking interleaves"
+  "cleans up Pi thinking"
 )
 pi_pattern="$(IFS='|'; echo "${pi_tests[*]}")"
 vitest --exclude "**/*.e2e.test.ts" "${pi_suites[@]}" -t "$pi_pattern"

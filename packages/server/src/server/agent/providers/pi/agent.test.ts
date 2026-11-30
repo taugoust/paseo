@@ -1330,6 +1330,37 @@ describe("PiRpcAgentSession", () => {
     ]);
   });
 
+  test("cleans up Pi thinking per block and separates consecutive thinking blocks", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const update = (assistantMessageEvent: Record<string, unknown>) =>
+      fakeSession.emit({ type: "message_update", assistantMessageEvent });
+
+    await session.startTurn("plan");
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+    update({ type: "thinking_start", contentIndex: 0 });
+    update({ type: "thinking_delta", contentIndex: 0, delta: "**Plan**\n\n" });
+    update({ type: "thinking_delta", contentIndex: 0, delta: "Check it.\n" });
+    update({ type: "thinking_end", contentIndex: 0 });
+    update({ type: "thinking_start", contentIndex: 1 });
+    update({ type: "thinking_delta", contentIndex: 1, delta: "\nSecond." });
+    update({ type: "thinking_end", contentIndex: 1 });
+    update({ type: "text_start", contentIndex: 2 });
+    update({ type: "text_delta", contentIndex: 2, delta: "Done." });
+    update({ type: "text_end", contentIndex: 2 });
+
+    expect(events.timelineItems()).toEqual([
+      { type: "reasoning", text: "Plan" },
+      { type: "reasoning", text: "\nCheck it." },
+      { type: "reasoning", text: "\n" },
+      { type: "reasoning", text: "Second." },
+      { type: "assistant_message", text: "Done.", messageId: "response-1" },
+    ]);
+  });
+
   test("keeps Pi answer text and fenced code blocks intact when thinking interleaves mid-word", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
