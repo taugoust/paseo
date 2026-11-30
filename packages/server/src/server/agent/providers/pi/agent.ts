@@ -1919,7 +1919,7 @@ export class PiRpcAgentSession implements AgentSession {
           : null;
       if (this.interruptingTurn === interruption) this.interruptingTurn = null;
       if (terminalError) {
-        this.flushActiveAssistantContent(turnId);
+        this.flushActiveAssistantContent(turnId ?? undefined);
         this.usagePoller.stopTurn();
         this.activeTurnId = null;
         this.activeClientMessageId = null;
@@ -1965,7 +1965,7 @@ export class PiRpcAgentSession implements AgentSession {
       this.activeTurnId === turnId &&
       (turnId !== null || this.activeTurnStarted)
     ) {
-      this.flushActiveAssistantContent(turnId);
+      this.flushActiveAssistantContent(turnId ?? undefined);
       this.usagePoller.stopTurn();
       this.activeTurnId = null;
       this.activeClientMessageId = null;
