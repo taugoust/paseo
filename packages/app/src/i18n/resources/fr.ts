@@ -247,6 +247,9 @@ export const fr: TranslationResources = {
       searchPlaceholder: "Rechercher un mode…",
       selectWithValue: "Choisir le mode de l’agent ({{value}})",
     },
+    sheet: {
+      title: "Réglages de l'agent",
+    },
     hints: {
       thinking: "Mode de réflexion",
       model: "Changer de modèle",
@@ -278,6 +281,8 @@ export const fr: TranslationResources = {
       failedToLoad: "Impossible de charger l’agent",
       reconnecting: "Reconnexion…",
       updating: "Mise à jour des messages…",
+      loadingAgent: "Chargement de l’agent",
+      loadingHistory: "Chargement de l’historique de l’agent",
       timelineSyncFailed: "Impossible d’actualiser l’historique de l’agent.",
       timelineSyncRetrying: "Nouvelle tentative…",
       archivingTitle: "Archivage de l’agent…",
@@ -517,7 +522,20 @@ export const fr: TranslationResources = {
       copyBranchName: "Copier le nom de la branche",
       copied: "Copié",
     },
+    linkActions: {
+      openInPaseo: "Ouvrir dans Paseo",
+      openInDefaultBrowser: "Ouvrir dans le navigateur par défaut",
+      copyLink: "Copier le lien",
+      linkCopiedLabel: "Lien",
+    },
     fileActions: {
+      revealInFiles: "Afficher dans Fichiers",
+      openInDefaultApp: "Ouvrir avec l’application par défaut",
+      pathCopiedLabel: "Chemin",
+      relativePathCopiedLabel: "Chemin relatif",
+      openInDefaultAppFailed: "Impossible d’ouvrir le fichier avec son application par défaut",
+      outsideWorkspace: "Ce fichier est en dehors de l’espace de travail",
+      notFoundInFiles: "Fichier introuvable dans Fichiers",
       openFile: "Ouvrir le fichier",
       openIn: "Ouvrir dans {{target}}",
       openToSide: "Ouvrir sur le côté",
@@ -550,6 +568,12 @@ export const fr: TranslationResources = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Rechercher des fichiers",
+        clear: "Effacer la recherche",
+        loading: "Recherche de fichiers...",
+        empty: "Aucun fichier correspondant",
+      },
       sort: {
         name: "Nom",
         modified: "Date de modification",
@@ -762,7 +786,6 @@ export const fr: TranslationResources = {
         agentIdCopiedLabel: "ID de l’agent",
         terminalIdCopiedLabel: "ID du terminal",
         resumeCommandCopiedLabel: "Commande de reprise",
-        filePathCopiedLabel: "Chemin du fichier",
         resumeIdUnavailable: "ID de reprise indisponible",
         resumeCommandUnavailable: "Commande de reprise indisponible",
         reloadingAgent: "Rechargement de l’agent…",
@@ -1915,6 +1938,11 @@ export const fr: TranslationResources = {
     searchAllPlaceholder: "Rechercher dans tous les modèles…",
     searchPlaceholder: "Rechercher des modèles…",
     openProviderSettings: "Ouvrir les paramètres de {{provider}}",
+    searchModelsAndProfilesPlaceholder: "Rechercher des modèles et des profils…",
+    olderModels: "Modèles plus anciens ({{count}})",
+    allModels: "Tous les modèles ({{count}})",
+    olderTag: "Ancien",
+    allModelsTag: "Tous les modèles",
   },
   providerCatalog: {
     title: "Ajouter un fournisseur",
@@ -2590,7 +2618,7 @@ export const fr: TranslationResources = {
     metadataGeneration: {
       title: "Génération de métadonnées",
       description:
-        "Choisissez le modèle utilisé par Paseo pour les titres d’espaces de travail, les noms de branches, les messages de commit et les brouillons de pull request",
+        "Choisissez le modèle et les instructions utilisés par Paseo pour les titres d’espaces de travail, les noms de branches, les messages de commit et les brouillons de pull request",
       selection: "Sélection du modèle",
       automatic: "Automatique",
       preferred: "Manuel",
@@ -2598,6 +2626,10 @@ export const fr: TranslationResources = {
       preferredHint: "Choisissez le modèle utilisé par Paseo",
       model: "Modèle",
       modelHint: "Seul ce modèle est utilisé. S’il échoue, Paseo n’essaie pas d’autre modèle",
+      instructions: "Instructions",
+      instructionsHint: "Appliquées à toutes les métadonnées générées sur cet hôte",
+      instructionsPlaceholder:
+        "Exemple : Écrire en français. Garder une formulation cohérente entre les titres et les commits. Ne pas utiliser de tirets cadratins.",
       docs: "Documentation",
       saveError: "Impossible de mettre à jour la génération de métadonnées",
     },
@@ -3414,6 +3446,14 @@ export const fr: TranslationResources = {
         retrying: "Nouvelle tentative…",
         noSearchMatches: "Aucun modèle ne correspond à votre recherche",
         noneDetected: "Aucun modèle détecté",
+        shownInfo:
+          "Les modèles cochés apparaissent en premier dans les sélecteurs. La recherche trouve toujours les autres.",
+        shownCount: "Affichés ({{count}})",
+        allShown: "Tous les modèles affichés",
+        resetShown: "Réinitialiser",
+        resetShownLabel: "Afficher tous les modèles dans les sélecteurs",
+        shownReset: "Tous les modèles sont affichés",
+        failedToSaveShown: "Impossible d'enregistrer les modèles affichés",
         noCustom: "Aucun modèle personnalisé",
         title: "Modèles",
         custom: "Modèles personnalisés",
