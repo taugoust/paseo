@@ -122,7 +122,8 @@ for (const managed of [false, true])
             const attention = modern || selective ? message.payload : message.payload.event;
             assert.equal(attention.reason, reason);
             assert.equal(attention.shouldNotify, !managed && present);
-            assert.equal(f.pushes.length, !managed && !present && reason !== "error" ? 1 : 0);
+            // Every attention reason is push-eligible since v0.18; managed children stay muted.
+            assert.equal(f.pushes.length, !managed && !present ? 1 : 0);
           }
           assert.deepEqual(agent, before, "no visibility, status, labels, or history mutation");
         });
