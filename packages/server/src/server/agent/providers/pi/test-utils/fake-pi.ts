@@ -150,6 +150,7 @@ export class FakePiSession implements PiRuntimeSession {
   readonly rawFrames: Array<object & { type: string }> = [];
   // Every user entry in the session file, including rewound and compacted ones.
   treeUserEntries: FakePiUserEntry[] = [];
+  currentLeafId: string | null = null;
   // Native user entries paired with the complete active-branch history.
   historyUserEntries: FakePiUserEntry[] = [];
   abortRequested = false;
@@ -494,17 +495,32 @@ export class FakePiSession implements PiRuntimeSession {
     }
     const payload = JSON.parse(
       Buffer.from(message.slice(prefix.length), "base64url").toString("utf8"),
-    ) as { requestId?: unknown; reason?: unknown };
+    ) as {
+      requestId?: unknown;
+      reason?: unknown;
+      reference?: { messageId?: string; callId?: string } | null;
+    };
     if (typeof payload.requestId !== "string") {
       return;
     }
     this.emitEntryCapture(
       payload.requestId,
       typeof payload.reason === "string" ? payload.reason : "command",
+      payload.reference,
     );
   }
 
-  emitEntryCapture(requestId?: string, reason = "test"): void {
+  emitEntryCapture(
+    requestId?: string,
+    reason = "test",
+    reference?: { messageId?: string; callId?: string } | null,
+  ): void {
+    const matchingEntry = reference?.messageId
+      ? this.treeUserEntries.find((entry) => entry.id === reference.messageId)
+      : null;
+    const forkEntryId = reference
+      ? (matchingEntry?.id ?? null)
+      : (this.currentLeafId ?? this.treeUserEntries.at(-1)?.id ?? null);
     this.emit({
       type: "extension_ui_request",
       id: `capture-${requestId ?? reason}`,
@@ -512,6 +528,7 @@ export class FakePiSession implements PiRuntimeSession {
       message: `PASEO_ENTRY_CAPTURE ${JSON.stringify({
         reason,
         requestId,
+        forkEntryId,
         treeEntries: this.treeUserEntries,
       })}`,
     });

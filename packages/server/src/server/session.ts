@@ -9504,7 +9504,7 @@ export class Session {
         direction: "tail",
         limit: 0,
       });
-      const forkContext = buildAgentForkContextAttachment({
+      const forkContextInput = {
         rows: timeline.rows,
         cursorBoundary: msg.boundaryCursor
           ? { timelineEpoch: timeline.epoch, cursor: msg.boundaryCursor }
@@ -9512,6 +9512,49 @@ export class Session {
         boundaryMessageId: msg.boundaryMessageId,
         agentTitle: agentPayload.title,
         cwd: snapshot.cwd,
+        sourceAgentId: msg.agentId,
+        sourcePiSessionId:
+          snapshot.provider === "pi"
+            ? (snapshot.persistence?.sessionId ?? snapshot.session?.id ?? null)
+            : null,
+      };
+      const forkContext = buildAgentForkContextAttachment(forkContextInput);
+      let sourcePiEntryId: string | null = null;
+      if (snapshot.provider === "pi") {
+        if (!forkContextInput.sourcePiSessionId) {
+          throw new Error(
+            "Pi fork source session identity is unavailable. Update Paseo and retry.",
+          );
+        }
+        if (!snapshot.session?.resolveForkContextEntryId) {
+          throw new Error("Pi fork source entry capture is unavailable. Update Paseo and retry.");
+        }
+        try {
+          sourcePiEntryId = await snapshot.session.resolveForkContextEntryId(
+            forkContext.sourceEntryReference,
+          );
+        } catch (error) {
+          this.sessionLogger.debug(
+            { err: error, agentId: msg.agentId },
+            "Pi fork source entry identity is unavailable",
+          );
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error(`Unable to capture the Pi fork source entry.\n${detail}`, {
+            cause: error,
+          });
+        }
+        if (!sourcePiEntryId) {
+          const selectedBoundary = forkContext.sourceEntryReference !== null;
+          throw new Error(
+            selectedBoundary
+              ? "Selected Pi session entry is unavailable. Update Paseo and retry."
+              : "Current Pi session checkpoint is unavailable. Update Paseo and retry.",
+          );
+        }
+      }
+      const attachment = buildAgentForkContextAttachment({
+        ...forkContextInput,
+        sourcePiEntryId,
       });
 
       this.emit({
@@ -9519,10 +9562,10 @@ export class Session {
         payload: {
           requestId: msg.requestId,
           agentId: msg.agentId,
-          attachment: forkContext.attachment,
-          itemCount: forkContext.itemCount,
-          boundaryCursor: forkContext.boundaryCursor,
-          boundaryMessageId: forkContext.boundaryMessageId,
+          attachment: attachment.attachment,
+          itemCount: attachment.itemCount,
+          boundaryCursor: attachment.boundaryCursor,
+          boundaryMessageId: attachment.boundaryMessageId,
           error: null,
         },
       });

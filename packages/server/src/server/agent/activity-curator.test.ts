@@ -454,6 +454,35 @@ second line'`,
     expect(result.attachment.text).not.toContain("Later answer.");
   });
 
+  it("includes stable source identity when the agent was renamed", () => {
+    const result = buildAgentForkContextAttachment({
+      agentTitle: "Renamed agent",
+      sourceAgentId: "paseo-agent-1",
+      sourcePiSessionId: "pi-session-1",
+      sourcePiEntryId: "pi-entry-1",
+      boundaryMessageId: "assistant-1",
+      rows: [
+        row(1, { type: "user_message", text: "Start", messageId: "user-1" }),
+        row(2, { type: "assistant_message", text: "Done.", messageId: "assistant-1" }),
+      ],
+    });
+
+    expect(result.attachment.text).toContain("Source agent: Renamed agent");
+    expect(result.attachment.text).toContain("Source agent ID: paseo-agent-1");
+    expect(result.attachment.text).toContain("Source Pi session ID: pi-session-1");
+    expect(result.attachment.text).toContain("Source Pi entry ID: pi-entry-1");
+    expect(result.sourceEntryReference).toEqual({ messageId: "assistant-1" });
+  });
+
+  it("does not replace an unavailable selected entry with the current leaf", () => {
+    const result = buildAgentForkContextAttachment({
+      cursorBoundary: { timelineEpoch: "epoch-1", cursor: { epoch: "epoch-1", seq: 1 } },
+      rows: [row(1, { type: "user_message", text: "Missing native ID" })],
+    });
+
+    expect(result.sourceEntryReference).toEqual({});
+  });
+
   it("does not cap fork context to the generic recent activity limit", () => {
     const messageRows = Array.from({ length: 25 }, (_, index) =>
       row(index + 1, {

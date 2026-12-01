@@ -427,6 +427,10 @@ export async function createIndependentPiSession(input: {
       if (!actual) throw new Error("No pending permissions");
       return actual.respondToPermission(permissionId, response);
     },
+    async resolveForkContextEntryId(reference) {
+      if (!actual?.resolveForkContextEntryId) return null;
+      return actual.resolveForkContextEntryId(reference);
+    },
     describePersistence() {
       const live = actual?.describePersistence();
       if (live) return { ...live, metadata: { ...live.metadata, independentHistoryId: id } };
