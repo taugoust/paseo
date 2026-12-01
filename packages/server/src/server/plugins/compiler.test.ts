@@ -3,9 +3,11 @@ import { runInNewContext } from "node:vm";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { build } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
+import { createRuntimeBoundaryPlugin } from "./compiler-build.js";
 import {
   compilePlugin,
   compileDirectoryPlugin,
@@ -143,6 +145,99 @@ async function createRootAlias(directory: string): Promise<string> {
 
 // Cold sandbox compilation of protocol imports and highlighting grammars can exceed 5s.
 describe("plugin runtime entries", { timeout: 30_000 }, () => {
+  it("compiles an arbitrary entry inside a nested runtime directory", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-nested-entry-"));
+    temporaryDirectories.push(directory);
+    const entry = path.join(directory, "client/index.tsx");
+    await mkdir(path.dirname(entry));
+    await writeFile(
+      entry,
+      'export default function contribute() { return "nested client entry"; }',
+    );
+
+    const result = await compilePlugin({ client: entry, server: null });
+    const bundle = runInNewContext(result.clientBundle!) as (
+      requireModule: (specifier: string) => never,
+    ) => { default: () => string };
+
+    expect(
+      bundle((specifier) => {
+        throw new Error(`Unexpected host runtime import: ${specifier}`);
+      }).default(),
+    ).toBe("nested client entry");
+  });
+
+  it("rejects a nested client entry symlinked to a server module", async () => {
+    const entries = await createSplitPlugin();
+    const clientEntry = path.join(entries.directory, "client/index.tsx");
+    await symlink(path.join(entries.directory, "server/handler.ts"), clientEntry);
+
+    await expect(compilePlugin({ client: clientEntry, server: null })).rejects.toThrow();
+  });
+
+  it("compiles data URL modules without reading them as filesystem paths", async () => {
+    const entries = await createSplitPlugin();
+    const source = encodeURIComponent('export const value = "data module";');
+    await writeFile(
+      entries.server,
+      `import { value } from "data:text/javascript,${source}";
+export default function contribute() { return value; }`,
+    );
+
+    const result = await compilePlugin({ client: null, server: entries.server });
+    const bundle = runInNewContext(result.serverBundle!) as (
+      requireModule: (specifier: string) => never,
+    ) => { default: () => string };
+
+    expect(
+      bundle((specifier) => {
+        throw new Error(`Unexpected host runtime import: ${specifier}`);
+      }).default(),
+    ).toBe("data module");
+  });
+
+  it("checks a convergent runtime graph without calling esbuild resolve", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      entries.server,
+      `import { handler } from "./server/handler";
+import { serverLabel } from "./shared/labels";
+export default function contribute() { return { handler, serverLabel }; }`,
+    );
+    let resolveCalls = 0;
+    const boundaryPlugin = createRuntimeBoundaryPlugin("server", entries.directory);
+    const result = await build({
+      entryPoints: [entries.server],
+      bundle: true,
+      format: "cjs",
+      platform: "node",
+      write: false,
+      metafile: true,
+      plugins: [
+        {
+          name: "count-boundary-resolves",
+          setup(context) {
+            return boundaryPlugin.setup?.({
+              ...context,
+              resolve: (specifier, options) => {
+                resolveCalls += 1;
+                return context.resolve(specifier, options);
+              },
+            });
+          },
+        },
+      ],
+    });
+    const runtimeImports = Object.values(result.metafile.inputs).reduce(
+      (count, input) => count + input.imports.length,
+      0,
+    );
+
+    expect(result.outputFiles[0]?.text).toContain("Server contribution");
+    expect(runtimeImports).toBe(3);
+    expect(resolveCalls).toBe(0);
+  });
+
   it.each([
     'import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types"; export type Detail = ToolCallDetail; export type Item = AgentTimelineItem;',
     'import { type AgentTimelineItem } from "@getpaseo/protocol/agent-types"; export type Item = AgentTimelineItem;',
@@ -538,6 +633,24 @@ export type Value = string;`,
       'export type { PluginClientContext as Value } from "@getpaseo/plugin/client";',
     );
     await expect(compilePlugin(entries)).rejects.toThrow("plugin shared");
+  });
+
+  it("checks physical ownership for runtime imports erased through tsconfig paths", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      path.join(entries.directory, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { baseUrl: ".", paths: { "server-helper": ["server/handler.ts"] } },
+      }),
+    );
+    await writeFile(
+      entries.client,
+      `import { handler } from "server-helper";
+export type Handler = typeof handler;
+export default function contribute() { return () => undefined; }`,
+    );
+
+    await expect(compilePlugin({ client: entries.client, server: null })).rejects.toThrow();
   });
 
   it.each([
@@ -965,6 +1078,48 @@ export default function contribute() {
     expect(serverBundle).toContain("dependency client directory");
   });
 
+  it("allows a linked runtime package with declarations in a sibling @types package", async () => {
+    const entries = await createSplitPlugin();
+    const external = await mkdtemp(path.join(tmpdir(), "paseo-plugin-linked-types-"));
+    temporaryDirectories.push(external);
+    const packageRoot = path.join(external, "node_modules/linked-helper");
+    const typesRoot = path.join(external, "node_modules/@types/linked-helper");
+    await Promise.all([
+      mkdir(packageRoot, { recursive: true }),
+      mkdir(typesRoot, { recursive: true }),
+      mkdir(path.join(entries.directory, "node_modules")),
+    ]);
+    await Promise.all([
+      writeFile(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({
+          name: "linked-helper",
+          main: "index.js",
+          types: "../@types/linked-helper/index.d.ts",
+        }),
+      ),
+      writeFile(path.join(packageRoot, "index.js"), 'exports.value = "linked runtime";'),
+      writeFile(
+        path.join(typesRoot, "package.json"),
+        JSON.stringify({ name: "@types/linked-helper" }),
+      ),
+      writeFile(path.join(typesRoot, "index.d.ts"), "export declare const value: string;"),
+      writeFile(
+        path.join(entries.directory, "server/handler.ts"),
+        'import { value } from "linked-helper"; export function handler() { return value; }',
+      ),
+    ]);
+    await symlink(
+      packageRoot,
+      path.join(entries.directory, "node_modules/linked-helper"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    const result = await compilePlugin({ client: null, server: entries.server });
+
+    expect(result.serverBundle).toContain("linked runtime");
+  });
+
   it("rejects dependency-relative imports that escape into the opposite runtime", async () => {
     const entries = await createSplitPlugin();
     const dependency = path.join(entries.directory, "node_modules", "fixture-dependency");
@@ -1147,6 +1302,41 @@ export default function contribute() { void secret; return () => undefined; }`,
       await expect(compilePlugin(entries)).rejects.toThrow(
         `Plugin modules belong in client/, server/, or shared/: ${realpathSync.native(secret)}`,
       );
+    },
+  );
+
+  it.each(["", "?version=1"])(
+    "checks canonical asset edges into remembered linked roots: %s",
+    async (suffix) => {
+      const entries = await createSplitPlugin();
+      const linkedPackage = await mkdtemp(path.join(tmpdir(), "paseo-linked-assets-"));
+      temporaryDirectories.push(linkedPackage);
+      await mkdir(path.join(entries.directory, "node_modules"));
+      await writeFile(
+        path.join(linkedPackage, "package.json"),
+        JSON.stringify({ name: "linked-assets", main: "index.js" }),
+      );
+      await writeFile(path.join(linkedPackage, "index.js"), 'module.exports = "linked";');
+      await writeFile(path.join(linkedPackage, "secret.svg"), "<svg>outside plugin</svg>");
+      await symlink(
+        linkedPackage,
+        path.join(entries.directory, "node_modules", "linked-assets"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await symlink(
+        path.join(linkedPackage, "secret.svg"),
+        path.join(entries.directory, "client", "icon.svg"),
+      );
+      await writeFile(
+        entries.client,
+        `import value from "linked-assets";
+import icon from "./client/icon.svg${suffix}";
+export default function contribute() { return { value, icon }; }`,
+      );
+
+      await expect(compilePlugin({ client: entries.client, server: null })).rejects.toMatchObject({
+        errors: [{ pluginName: "paseo-plugin-client-runtime-boundary" }],
+      });
     },
   );
 
