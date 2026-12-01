@@ -758,13 +758,43 @@ function createPiPaseoExtensionFile({
 	    };
 	}
 
-	function emitEntryCapture(ctx, reason, requestId) {
+	function resolveForkEntryId(entries, reference) {
+	  if (!reference) return entries.at(-1)?.id ?? null;
+	  for (const entry of entries.toReversed()) {
+	    if (typeof entry.id !== "string") continue;
+	    const message = entry.message;
+	    if (
+	      reference.messageId &&
+	      ((message?.role === "user" && entry.id === reference.messageId) ||
+	        (message?.role === "assistant" && message.responseId === reference.messageId))
+	    ) {
+	      return entry.id;
+	    }
+	    if (!reference.callId) continue;
+	    if (
+	      message?.role === "assistant" &&
+	      Array.isArray(message.content) &&
+	      message.content.some(
+	        (part) => part.type === "toolCall" && part.id === reference.callId,
+	      )
+	    ) {
+	      return entry.id;
+	    }
+	    if (message?.role === "toolResult" && message.toolCallId === reference.callId) {
+	      return entry.id;
+	    }
+	  }
+	  return null;
+	}
+
+	function emitEntryCapture(ctx, reason, requestId, reference) {
+	  const branch = ctx.sessionManager.getBranch();
 	  ctx.ui.notify(
 	    "${PASEO_PI_ENTRY_CAPTURE_MARKER} " +
 	      JSON.stringify({
 	        reason,
 	        requestId,
-	        // Rewind targets: rows can still show entries that a rewind or compaction left off the branch.
+	        forkEntryId: resolveForkEntryId(branch, reference),
 	        treeEntries: toCapturedUserEntries(ctx.sessionManager.getEntries()),
 	      }),
 	    "info",
@@ -840,7 +870,7 @@ function createPiPaseoExtensionFile({
 	    description: "Internal Paseo entry capture bridge",
 	    handler: async (args, ctx) => {
 	      const payload = decodePayload(args.trim());
-	      emitEntryCapture(ctx, "command", payload.requestId);
+	      emitEntryCapture(ctx, "command", payload.requestId, payload.reference);
 	    },
 	  });
 
@@ -2417,12 +2447,24 @@ export class PiRpcAgentSession implements AgentSession {
     });
   }
 
-  private async requestEntryCapture(reason: string): Promise<void> {
+  private async requestEntryCapture(
+    reason: string,
+    reference?: { messageId?: string; callId?: string } | null,
+  ): Promise<unknown> {
     const requestId = randomUUID();
     const resultPromise = this.waitForExtensionResult(requestId);
-    const payload = Buffer.from(JSON.stringify({ requestId, reason })).toString("base64url");
-    await this.runtimeSession.prompt(`/${PASEO_PI_CAPTURE_EXTENSION_COMMAND} ${payload}`);
-    await resultPromise;
+    const encoded = Buffer.from(JSON.stringify({ requestId, reason, reference })).toString(
+      "base64url",
+    );
+    await this.runtimeSession.prompt(`/${PASEO_PI_CAPTURE_EXTENSION_COMMAND} ${encoded}`);
+    return resultPromise;
+  }
+
+  async resolveForkContextEntryId(
+    reference: { messageId?: string; callId?: string } | null,
+  ): Promise<string | null> {
+    const result = await this.requestEntryCapture("fork_context", reference);
+    return isRecord(result) && typeof result.forkEntryId === "string" ? result.forkEntryId : null;
   }
 
   private waitForExtensionResult(requestId: string): Promise<unknown> {
@@ -2505,7 +2547,7 @@ export class PiRpcAgentSession implements AgentSession {
     }
     this.recordCapturedUserEntries(parseCapturedEntries(payload.treeEntries));
     if (typeof payload.requestId === "string") {
-      this.resolveExtensionResult(payload.requestId, undefined);
+      this.resolveExtensionResult(payload.requestId, payload);
     }
     return true;
   }

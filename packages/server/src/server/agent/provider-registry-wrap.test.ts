@@ -22,6 +22,7 @@ type OptionalAgentSessionMethodName = {
 
 const OPTIONAL_AGENT_SESSION_METHOD_NAMES = [
   "steerActiveTurn",
+  "resolveForkContextEntryId",
   "listCommands",
   "setModel",
   "setThinkingOption",
@@ -68,6 +69,7 @@ class FakeSession implements AgentSession {
   readonly steers: Array<{ prompt: AgentPromptInput; options: SteerActiveTurnOptions }> = [];
   readonly features = [];
   readonly recordedCalls: string[] = [];
+  readonly forkReferences: Array<{ messageId?: string; callId?: string } | null> = [];
 
   async run() {
     this.recordedCalls.push("run");
@@ -131,6 +133,12 @@ class FakeSession implements AgentSession {
     return null;
   }
 
+  async resolveForkContextEntryId(reference: { messageId?: string; callId?: string } | null) {
+    this.recordedCalls.push("resolveForkContextEntryId");
+    this.forkReferences.push(reference);
+    return reference?.messageId ?? "current-leaf";
+  }
+
   async interrupt() {
     this.recordedCalls.push("interrupt");
   }
@@ -190,6 +198,9 @@ describe("wrapSessionProvider", () => {
     const wrapped = wrapSessionProvider("custom-claude", session);
 
     await wrapped.steerActiveTurn?.("follow-up", { expectedTurnId: "turn-1" });
+    await expect(
+      wrapped.resolveForkContextEntryId?.({ messageId: "native-response" }),
+    ).resolves.toBe("native-response");
     await wrapped.listCommands?.();
     await wrapped.setModel?.("sonnet");
     await wrapped.setThinkingOption?.("high");
@@ -203,8 +214,10 @@ describe("wrapSessionProvider", () => {
     expect(session.steers).toEqual([
       { prompt: "follow-up", options: { expectedTurnId: "turn-1" } },
     ]);
+    expect(session.forkReferences).toEqual([{ messageId: "native-response" }]);
     expect(session.recordedCalls).toEqual([
       "steerActiveTurn",
+      "resolveForkContextEntryId",
       "listCommands",
       "setModel",
       "setThinkingOption",

@@ -252,6 +252,7 @@ function selectForkContextRows(input: {
   items: AgentTimelineItem[];
   boundaryCursor: { epoch: string; seq: number } | null;
   boundaryMessageId: string | null;
+  sourceEntryReference: { messageId?: string; callId?: string } | null;
 } {
   const projectedRows = projectTimelineRows({ rows: input.rows, mode: "projected" });
   const boundaryCursor = input.cursorBoundary?.cursor ?? null;
@@ -261,6 +262,7 @@ function selectForkContextRows(input: {
       items: projectedRows.map((entry) => entry.item),
       boundaryCursor: null,
       boundaryMessageId: null,
+      sourceEntryReference: null,
     };
   }
 
@@ -292,7 +294,17 @@ function selectForkContextRows(input: {
     return [toolCallAtCheckpoint(row.item)];
   });
 
-  return { items, boundaryCursor, boundaryMessageId };
+  const boundaryItem = projectedRows[boundaryIndex]!.item;
+  let sourceEntryReference: { messageId?: string; callId?: string } = {};
+  if (boundaryItem.type === "user_message" || boundaryItem.type === "assistant_message") {
+    if (boundaryItem.messageId) {
+      sourceEntryReference = { messageId: boundaryItem.messageId };
+    }
+  } else if (boundaryItem.type === "tool_call") {
+    sourceEntryReference = { callId: boundaryItem.callId };
+  }
+
+  return { items, boundaryCursor, boundaryMessageId, sourceEntryReference };
 }
 
 /**
@@ -313,15 +325,30 @@ function buildForkContextText(input: {
   body: string;
   agentTitle?: string | null;
   cwd?: string | null;
+  sourceAgentId?: string | null;
+  sourcePiSessionId?: string | null;
+  sourcePiEntryId?: string | null;
 }): string {
   const header = ["Chat history from a previous Paseo agent."];
   const agentTitle = trimContextMetadata(input.agentTitle);
   const cwd = trimContextMetadata(input.cwd);
+  const sourceAgentId = trimContextMetadata(input.sourceAgentId);
+  const sourcePiSessionId = trimContextMetadata(input.sourcePiSessionId);
+  const sourcePiEntryId = trimContextMetadata(input.sourcePiEntryId);
   if (agentTitle) {
     header.push(`Source agent: ${agentTitle}`);
   }
   if (cwd) {
     header.push(`Source directory: ${cwd}`);
+  }
+  if (sourceAgentId) {
+    header.push(`Source agent ID: ${sourceAgentId}`);
+  }
+  if (sourcePiSessionId) {
+    header.push(`Source Pi session ID: ${sourcePiSessionId}`);
+  }
+  if (sourcePiEntryId) {
+    header.push(`Source Pi entry ID: ${sourcePiEntryId}`);
   }
   return `<chat-history-summary>\n${header.join("\n")}\n\n${input.body}\n</chat-history-summary>`;
 }
@@ -356,11 +383,15 @@ export function buildAgentForkContextAttachment(input: {
   boundaryMessageId?: string | null;
   agentTitle?: string | null;
   cwd?: string | null;
+  sourceAgentId?: string | null;
+  sourcePiSessionId?: string | null;
+  sourcePiEntryId?: string | null;
 }): {
   attachment: TextAgentAttachment;
   itemCount: number;
   boundaryCursor: { epoch: string; seq: number } | null;
   boundaryMessageId: string | null;
+  sourceEntryReference: { messageId?: string; callId?: string } | null;
 } {
   const selected = selectForkContextRows({
     rows: input.rows,
@@ -373,7 +404,13 @@ export function buildAgentForkContextAttachment(input: {
     includeKinds: FORK_CONTEXT_KINDS,
     includeExternalToolInput: false,
   });
-  const metadata = { agentTitle: input.agentTitle, cwd: input.cwd };
+  const metadata = {
+    agentTitle: input.agentTitle,
+    cwd: input.cwd,
+    sourceAgentId: input.sourceAgentId,
+    sourcePiSessionId: input.sourcePiSessionId,
+    sourcePiEntryId: input.sourcePiEntryId,
+  };
   const budget = MAX_FORK_CONTEXT_CHARS - buildForkContextText({ body: "", ...metadata }).length;
   const body =
     entries.length > 0 ? fitForkContextEntries(entries, budget) : "No chat history to display.";
@@ -387,10 +424,14 @@ export function buildAgentForkContextAttachment(input: {
         body,
         agentTitle: input.agentTitle,
         cwd: input.cwd,
+        sourceAgentId: input.sourceAgentId,
+        sourcePiSessionId: input.sourcePiSessionId,
+        sourcePiEntryId: input.sourcePiEntryId,
       }),
     },
     itemCount: selected.items.length,
     boundaryCursor: selected.boundaryCursor,
     boundaryMessageId: selected.boundaryMessageId,
+    sourceEntryReference: selected.sourceEntryReference,
   };
 }

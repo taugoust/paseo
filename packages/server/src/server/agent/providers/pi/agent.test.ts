@@ -155,20 +155,24 @@ function parseEntryCapture(notification: string): unknown {
 async function loadPaseoExtensionListeners(
   extensionPath: string,
   registerMcpServer: (name: string, config: unknown) => void = () => undefined,
+  commands?: Map<string, (args: string, context: unknown) => Promise<void>>,
 ): Promise<Map<string, PaseoExtensionListener>> {
   const listeners = new Map<string, PaseoExtensionListener>();
   const extension = (await import(pathToFileURL(extensionPath).href)) as {
     default: (piApi: {
       on: (event: string, listener: PaseoExtensionListener) => void;
       events: { on: () => void };
-      registerCommand: () => void;
+      registerCommand: (
+        name: string,
+        command: { handler: (args: string, context: unknown) => Promise<void> },
+      ) => void;
       registerMcpServer: (name: string, config: unknown) => void;
     }) => void;
   };
   extension.default({
     on: (event, listener) => listeners.set(event, listener),
     events: { on: () => undefined },
-    registerCommand: () => undefined,
+    registerCommand: (name, command) => commands?.set(name, command.handler),
     registerMcpServer,
   });
   return listeners;
@@ -2560,6 +2564,7 @@ describe("PiRpcAgentSession", () => {
     const context = {
       sessionManager: {
         getEntries: () => entries,
+        getBranch: () => [entries[0], entries[1], entries[4], entries[5]],
       },
       ui: { notify: (message: string) => notifications.push(message) },
     };
@@ -2569,6 +2574,7 @@ describe("PiRpcAgentSession", () => {
     expect(notifications.map(parseEntryCapture)).toEqual([
       {
         reason: "session_start",
+        forkEntryId: "two-reply",
         treeEntries: [
           { id: "one", parentId: null, text: "first" },
           { id: "abandoned", parentId: "one-reply", text: "rewound away" },
@@ -2576,6 +2582,93 @@ describe("PiRpcAgentSession", () => {
         ],
       },
     ]);
+  });
+
+  test("uses the active native leaf and selected native entry for fork identity", async () => {
+    const pi = new FakePi();
+    const { session } = await createSession(pi);
+    onTestFinished(() => session.close());
+    const runtime = pi.latestSession();
+    runtime.treeUserEntries = [
+      { id: "old-entry", parentId: null, text: "Old" },
+      { id: "abandoned-entry", parentId: "old-entry", text: "Abandoned" },
+    ];
+    runtime.currentLeafId = "active-leaf-after-rewind";
+
+    await expect(session.resolveForkContextEntryId(null)).resolves.toBe("active-leaf-after-rewind");
+    await expect(session.resolveForkContextEntryId({ messageId: "old-entry" })).resolves.toBe(
+      "old-entry",
+    );
+    await expect(
+      session.resolveForkContextEntryId({ messageId: "missing-entry" }),
+    ).resolves.toBeNull();
+  });
+
+  test("captures the active branch leaf and response entry after a branch switch", async () => {
+    const pi = new FakePi();
+    const session = await createClient(pi).createSession(createConfig());
+    onTestFinished(() => session.close());
+    const extensionPath = pi.recordedLaunches[0]!.extensionPaths[0]!;
+    const commands = new Map<string, (args: string, context: unknown) => Promise<void>>();
+    await loadPaseoExtensionListeners(extensionPath, undefined, commands);
+    const entries = [
+      {
+        type: "message",
+        id: "old-user-entry",
+        parentId: null,
+        message: { role: "user", content: "Old request" },
+      },
+      {
+        type: "compactionSummary",
+        id: "compaction-entry",
+        parentId: "old-user-entry",
+        summary: "Earlier history compacted.",
+      },
+      {
+        type: "message",
+        id: "active-assistant-entry",
+        parentId: "compaction-entry",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Same answer after compaction" }],
+          responseId: "active-response",
+        },
+      },
+      {
+        type: "message",
+        id: "abandoned-entry",
+        parentId: "old-user-entry",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Same answer after compaction" }],
+          responseId: "abandoned-response",
+        },
+      },
+    ];
+    const activeBranch = [entries[0], entries[1], entries[2]];
+    const notifications: string[] = [];
+    const context = {
+      sessionManager: {
+        getEntries: () => entries,
+        getBranch: () => activeBranch,
+      },
+      ui: { notify: (message: string) => notifications.push(message) },
+    };
+    const handler = commands.get("paseo_capture_entries");
+    expect(handler).toBeDefined();
+
+    const selected = { requestId: "fork", reference: { messageId: "active-response" } };
+    await handler!(Buffer.from(JSON.stringify(selected)).toString("base64url"), context);
+    const captured = JSON.parse(notifications[0]!.replace("PASEO_ENTRY_CAPTURE ", ""));
+    expect(captured.forkEntryId).toBe("active-assistant-entry");
+
+    notifications.length = 0;
+    const currentRequest = Buffer.from(JSON.stringify({ requestId: "current" })).toString(
+      "base64url",
+    );
+    await handler!(currentRequest, context);
+    const current = JSON.parse(notifications[0]!.replace("PASEO_ENTRY_CAPTURE ", ""));
+    expect(current.forkEntryId).toBe("active-assistant-entry");
   });
 
   test("appends agent and daemon prompts after Pi's discovered system prompt", async () => {
