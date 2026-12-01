@@ -134,6 +134,29 @@ function findDependencyRoot(
   }
 }
 
+function findLinkedDependencyRoot(
+  importer: string,
+  specifier: string,
+  pluginDirectory: string,
+): string | null {
+  if (specifier.startsWith(".") || path.isAbsolute(specifier)) return null;
+  const expectedName = dependencyName(specifier);
+  for (let directory = path.dirname(importer); ; directory = path.dirname(directory)) {
+    const packageRoot = path.join(directory, "node_modules", ...expectedName.split("/"));
+    const manifestPath = path.join(packageRoot, "package.json");
+    if (existsSync(manifestPath)) {
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { name?: unknown };
+      if (manifest.name === expectedName) {
+        const root = realpathSync.native(packageRoot);
+        if (containsPath(pluginDirectory, root) || containsPath(root, pluginDirectory)) return null;
+        return root;
+      }
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) return null;
+  }
+}
+
 function moduleBoundaryError(
   moduleLocation: PluginModuleLocation | null,
   target: PluginBuildTarget | "shared",
@@ -178,8 +201,10 @@ function lexicalBoundaryError(
   }
 }
 
-function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory: string): Plugin {
-  const boundaryResolution = {};
+export function createRuntimeBoundaryPlugin(
+  target: PluginBuildTarget,
+  pluginDirectory: string,
+): Plugin {
   const linkedDependencyRoots = new Set<string>();
   const pinned = (specifier: string) => realpathSync.native(nodeRequire.resolve(specifier));
   const paseoIndex = pinned("@getpaseo/protocol/paseo-tool-presentation/index");
@@ -253,7 +278,9 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
     name: `paseo-plugin-${target}-runtime-boundary`,
     setup(buildContext) {
       const checked = new Set<string>();
+      const loadedFiles = new Map<string, string>();
       const imports = createPluginImportReader(pluginDirectory);
+      buildContext.initialOptions.metafile = true;
       function resolvedBoundaryError(
         resolvedFile: string,
         specifier: string,
@@ -288,24 +315,14 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         const declarationImporter = BUNDLED_SHARED_MODULES.includes(specifier)
           ? nodeRequire.resolve(specifier)
           : file;
-        const declaration = imports.resolve(specifier, declarationImporter, kind);
+        const resolvedImport = imports.resolve(specifier, declarationImporter, kind);
         const dependencyFiles = new Set<string>();
-        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration)))
-          dependencyFiles.add(declaration);
-        if (typeOnly && !declaration) {
+        if (resolvedImport) dependencyFiles.add(resolvedImport);
+        if (typeOnly && !resolvedImport) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
         }
-        if (!typeOnly && kind !== "type-reference") {
-          const resolution = await buildContext.resolve(specifier, {
-            importer: file,
-            resolveDir: path.dirname(file),
-            kind,
-          });
-          // esbuild owns missing-runtime errors: erased imports and guarded optional
-          // requires are legal. Inspect every dependency that actually resolves.
-          if (!resolution.errors.length && !resolution.external && resolution.namespace === "file")
-            dependencyFiles.add(realpathSync.native(resolution.path));
-        }
+        // TypeScript source paths catch erased imports. The native esbuild graph supplies
+        // runtime paths, including exports conditions and non-code assets, to onEnd.
         return dependencyFiles;
       }
       async function checkSourceImports(
@@ -318,7 +335,13 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         const key = `${owner}:${file}`;
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
-        const pureContract = pureRuntimeContracts.get(file);
+        return checkImports(file, owner, pureRuntimeContracts.get(file));
+      }
+      async function checkImports(
+        file: string,
+        owner: PluginBuildTarget | "shared",
+        pureContract: ReadonlySet<string> | undefined,
+      ): Promise<OnResolveResult | null> {
         const purityError = presentationSourceError(pureContract, file);
         if (purityError) return { errors: [{ text: purityError }] };
         for (const { specifier, kind, typeOnly } of imports.read(file)) {
@@ -349,20 +372,49 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
             continue;
           const dependencyFiles = await resolveImportFiles(file, specifier, kind, typeOnly);
           for (const dependencyFile of dependencyFiles) {
-            const boundaryError = resolvedBoundaryError(dependencyFile, specifier, file, owner);
-            if (boundaryError) return boundaryError;
+            const dependencyBoundaryError = resolvedBoundaryError(
+              dependencyFile,
+              specifier,
+              file,
+              owner,
+            );
+            if (dependencyBoundaryError) return dependencyBoundaryError;
             const dependencyError = await checkSourceImports(dependencyFile, owner);
             if (dependencyError) return dependencyError;
           }
         }
         return null;
       }
-      buildContext.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, (args) =>
-        checkSourceImports(args.path, target),
-      );
-      buildContext.onResolve({ filter: /.*/ }, async (args) => {
+      buildContext.onLoad({ filter: /.*/ }, (args) => {
+        if (args.namespace !== "file") return null;
+        loadedFiles.set(path.resolve(args.path + args.suffix), realpathSync.native(args.path));
+        return checkSourceImports(args.path, target);
+      });
+      // build.resolve creates a fresh resolver and directory cache on every call. Keep
+      // esbuild's native graph walk and validate its canonical edges after bundling instead.
+      buildContext.onEnd((result) => {
+        if (result.errors.length || !result.metafile) return null;
+        for (const [file, input] of Object.entries(result.metafile.inputs)) {
+          const importer = loadedFiles.get(path.resolve(file));
+          if (!importer) continue;
+          const owner = directoryTarget(importer, pluginDirectory) === "shared" ? "shared" : target;
+          for (const dependency of input.imports) {
+            if (dependency.external) continue;
+            const resolvedFile = loadedFiles.get(path.resolve(dependency.path));
+            if (!resolvedFile) continue;
+            const error = resolvedBoundaryError(
+              resolvedFile,
+              dependency.original ?? dependency.path,
+              importer,
+              owner,
+            );
+            if (error) return error;
+          }
+        }
+        return null;
+      });
+      buildContext.onResolve({ filter: /.*/ }, (args) => {
         if (args.kind === "entry-point") return null;
-        if (args.pluginData === boundaryResolution) return null;
         const importer =
           args.namespace === "file" ? realpathSync.native(args.importer) : args.importer;
         const resolveDir = args.namespace === "file" ? path.dirname(importer) : args.resolveDir;
@@ -371,22 +423,9 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         if (specifierError) return specifierError;
         const lexicalError = lexicalBoundaryError(args.path, resolveDir, pluginDirectory, owner);
         if (lexicalError) return lexicalError;
-        const resolution = await buildContext.resolve(args.path, {
-          importer,
-          namespace: args.namespace,
-          resolveDir,
-          kind: args.kind,
-          pluginData: boundaryResolution,
-          with: args.with,
-        });
-        if (
-          resolution.errors.length > 0 ||
-          resolution.external ||
-          resolution.namespace !== "file"
-        ) {
-          return null;
-        }
-        return resolvedBoundaryError(resolution.path, args.path, importer, owner);
+        const dependencyRoot = findLinkedDependencyRoot(importer, args.path, pluginDirectory);
+        if (dependencyRoot) linkedDependencyRoots.add(dependencyRoot);
+        return null;
       });
     },
   };
