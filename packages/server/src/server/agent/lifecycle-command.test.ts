@@ -1,7 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, test, vi } from "vitest";
 import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { TmuxTopology, topologyId, type Snapshot } from "../tmux-topology.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import {
   archiveAgentCommand,
@@ -252,6 +256,146 @@ describe("agent lifecycle commands", () => {
     expect(manager.cancelledAgentIds).toEqual(["agent-1"]);
     expect(manager.archivedAgentIds).toEqual(["agent-1"]);
   });
+
+  test.each(["replacement server", "missing server"] as const)(
+    "archives a Pi agent with stale placement after a %s",
+    async (serverState) => {
+      const storage = new FakeLifecycleAgentStorage();
+      const manager = new FakeLifecycleAgentManager(storage);
+      const socket = "/tmp/paseo-stale-archive-test/socket";
+      const serverId = "99999999:1:1";
+      const workspaceId = topologyId("wks", socket, serverId, "@1");
+      const projectId = topologyId("prj", socket, serverId, "$1");
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-stale-archive-"));
+      const archiveWorkspace = vi.fn(async () => {});
+      const archiveMissingAgent = vi.fn(async (agentId: string, id: string) => {
+        const record = storage.records.get(agentId);
+        if (!record || record.workspaceId !== id) return false;
+        storage.records.set(agentId, {
+          ...record,
+          archivedAt: "2026-12-01T08:00:00.000Z",
+        });
+        return true;
+      });
+      const run = vi.fn(async () => "");
+      const replacement: Snapshot = {
+        socket,
+        serverId: "99999998:1:2",
+        sessions: [
+          {
+            id: "$1",
+            name: "replacement",
+            cwd: "/tmp",
+            infrastructure: false,
+          },
+        ],
+        panes: [
+          {
+            sessionId: "$1",
+            windowId: "@1",
+            windowName: "replacement",
+            id: "%1",
+            cwd: "/tmp",
+            command: "bash",
+            infrastructure: false,
+            agent: false,
+          },
+        ],
+      };
+      const original: Snapshot = {
+        ...replacement,
+        serverId,
+        panes: [{ ...replacement.panes[0]!, agent: true, agentId: "agent-1" }],
+      };
+      let currentSnapshot: Snapshot | Error = original;
+      const snapshot = async () => {
+        if (currentSnapshot instanceof Error) throw currentSnapshot;
+        return currentSnapshot;
+      };
+
+      try {
+        await writeFile(
+          path.join(home, "tmux-topology.json"),
+          JSON.stringify({
+            version: 1,
+            placements: [
+              {
+                tmuxSocket: socket,
+                tmuxServerId: serverId,
+                tmuxSessionId: "$1",
+                tmuxWindowId: "@1",
+                projectId,
+                workspaceId,
+              },
+            ],
+            terminals: [],
+            agents: [],
+            retiredAgents: [],
+          }),
+        );
+        const workspaceRegistry = {
+          get: vi.fn(async () => null),
+          upsert: vi.fn(async () => {}),
+          update: vi.fn(async () => {}),
+          archive: archiveWorkspace,
+        };
+        const projectRegistry = {
+          get: vi.fn(async () => null),
+          upsert: vi.fn(async () => {}),
+        };
+        const topology = new TmuxTopology({
+          paseoHome: home,
+          logger,
+          snapshot,
+          run,
+          sockets: async () => [],
+          workspaceRegistry,
+          archiveAgent: archiveMissingAgent,
+          projectRegistry,
+          terminalManager: {
+            createTerminal: async () => undefined,
+            getTerminal: () => null,
+            killTerminal: vi.fn(),
+          },
+        } as unknown as ConstructorParameters<typeof TmuxTopology>[0]);
+        await topology.start();
+        topology.stop();
+        currentSnapshot =
+          serverState === "replacement server"
+            ? replacement
+            : Object.assign(new Error("No such file or directory"), {
+                code: "ENOENT",
+                path: socket,
+              });
+        storage.records.set("agent-1", {
+          ...storedAgent("agent-1"),
+          provider: "pi",
+          workspaceId,
+        });
+
+        const result = await archiveAgentCommand(
+          { agentManager: manager, agentStorage: storage, logger, topology },
+          "agent-1",
+        );
+
+        expect(result.record?.archivedAt).toEqual(expect.any(String));
+        expect(storage.records.get("agent-1")?.archivedAt).toBe(result.archivedAt);
+        expect(topology.placements.has(workspaceId)).toBe(false);
+        expect(archiveWorkspace).toHaveBeenCalledWith(workspaceId, expect.any(String));
+        expect(archiveMissingAgent).toHaveBeenCalledWith("agent-1", workspaceId);
+        expect(run).not.toHaveBeenCalled();
+        const saved = JSON.parse(await readFile(path.join(home, "tmux-topology.json"), "utf8"));
+        expect(saved.placements).toEqual([]);
+        expect(saved.agents).toEqual([]);
+        if (serverState === "replacement server") {
+          expect(replacement.panes).toHaveLength(1);
+          expect(replacement.panes[0]?.id).toBe("%1");
+        }
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("archives a stored agent when no live agent exists", async () => {
     const storage = new FakeLifecycleAgentStorage();

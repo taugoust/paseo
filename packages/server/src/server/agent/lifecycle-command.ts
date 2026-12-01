@@ -45,6 +45,7 @@ export interface AgentLifecycleCommandDependencies {
   agentManager: LifecycleAgentManager;
   agentStorage: LifecycleAgentStorage;
   logger: Logger;
+  topology?: NonNullable<ReturnType<typeof getTmuxTopology>>;
 }
 
 export interface CancelAgentRunResult {
@@ -135,7 +136,7 @@ async function prepareArchive(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
 ): Promise<ArchivePlan> {
-  const topology = getTmuxTopology();
+  const topology = dependencies.topology ?? getTmuxTopology();
   const prior = topology ? await dependencies.agentStorage.get(agentId) : null;
   const historyId = prior?.labels?.["pi.independentHistory"];
   const historyOnly =

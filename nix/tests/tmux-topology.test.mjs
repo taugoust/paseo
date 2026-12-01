@@ -1080,6 +1080,11 @@ test("closing an agent of an exited tmux server needs proof the server is gone",
     ["4194301:123:456", true],
   ]) {
     const f = await fixture(t);
+    const archived = [];
+    f.options.archiveAgent = async (...args) => {
+      archived.push(args);
+      return true;
+    };
     f.current.serverId = serverId;
     f.current.panes[1].agentId = currentA;
     const topology = f.topology;
@@ -1090,7 +1095,10 @@ test("closing an agent of an exited tmux server needs proof the server is gone",
     ).workspaceId;
     const live = f.options.snapshot;
     f.options.snapshot = async () => {
-      throw new Error("no server running on /fake/socket");
+      throw Object.assign(new Error("no server running on /fake/socket"), {
+        code: "ENOENT",
+        path: f.current.socket,
+      });
     };
     try {
       if (!gone) {
@@ -1099,6 +1107,7 @@ test("closing an agent of an exited tmux server needs proof the server is gone",
       } else {
         assert.equal(await topology.closeAgent(currentA, workspace), true);
         assert.deepEqual(await savedAgents(f), [], "exited server's agent was retired");
+        assert.deepEqual(archived, [[currentA, workspace]]);
       }
       assert.deepEqual(
         f.calls.filter(([, args]) => args[0] === "kill-pane"),
@@ -1108,6 +1117,167 @@ test("closing an agent of an exited tmux server needs proof the server is gone",
       f.options.snapshot = live;
     }
   }
+});
+
+async function exitedAgentFixture(t, agentId) {
+  const f = await fixture(t);
+  f.archived = [];
+  f.current.serverId = "4194301:123:456";
+  f.current.panes[1].agentId = agentId;
+  await f.topology.start();
+  f.topology.stop();
+  const placement = [...f.topology.placements.values()].find((p) => p.tmuxWindowId === "@2");
+  const replacement = structuredClone(f.current);
+  replacement.serverId = "4194302:456:789";
+  replacement.panes = replacement.panes.map((pane) => ({
+    ...pane,
+    agent: false,
+    agentId: undefined,
+  }));
+  f.current = replacement;
+  return { ...f, placement, replacementPanes: structuredClone(replacement.panes) };
+}
+
+test("replaced server archive preserves colliding replacement panes", async (t) => {
+  const agentId = "replaced-server-pi";
+  const f = await exitedAgentFixture(t, agentId);
+  f.options.archiveAgent = async (...args) => {
+    f.archived.push(args);
+    return true;
+  };
+
+  await assert.doesNotReject(f.topology.closeAgent(agentId, f.placement.workspaceId));
+  assert.deepEqual(f.archived, [[agentId, f.placement.workspaceId]]);
+  assert.deepEqual(f.current.panes, f.replacementPanes);
+  assert.equal(f.topology.placements.has(f.placement.workspaceId), false);
+  assert.equal(f.workspaces.records.get(f.placement.workspaceId).archivedAt !== null, true);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(await savedAgents(f), []);
+});
+
+test("missing server archive clears placement after confirmed callback", async (t) => {
+  const agentId = "missing-server-pi";
+  const f = await exitedAgentFixture(t, agentId);
+  f.options.snapshot = async (socket) => {
+    throw Object.assign(new Error("No such file or directory"), {
+      code: "ENOENT",
+      path: socket,
+    });
+  };
+  f.options.archiveAgent = async (...args) => {
+    f.archived.push(args);
+    return true;
+  };
+
+  await assert.doesNotReject(f.topology.closeAgent(agentId, f.placement.workspaceId));
+  assert.deepEqual(f.archived, [[agentId, f.placement.workspaceId]]);
+  assert.equal(f.topology.placements.has(f.placement.workspaceId), false);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(await savedAgents(f), []);
+});
+
+for (const result of [false, undefined]) {
+  test(`unconfirmed dead-server archive retains binding (${result})`, async (t) => {
+    const agentId = `unconfirmed-${String(result)}`;
+    const f = await exitedAgentFixture(t, agentId);
+    f.options.archiveAgent = async () => result;
+
+    await assert.rejects(f.topology.closeAgent(agentId, f.placement.workspaceId));
+    assert.equal(f.topology.placements.has(f.placement.workspaceId), true);
+    assert.ok((await savedAgents(f)).includes(agentId));
+    assert.deepEqual(f.current.panes, f.replacementPanes);
+    assert.deepEqual(f.calls, []);
+  });
+}
+
+test("failed dead-server archive keeps binding for retry", async (t) => {
+  const agentId = "retry-dead-server-pi";
+  const f = await exitedAgentFixture(t, agentId);
+  let attempts = 0;
+  f.options.archiveAgent = async (...args) => {
+    if (++attempts === 1) throw new Error("archive failed");
+    f.archived.push(args);
+    return true;
+  };
+
+  await assert.rejects(f.topology.closeAgent(agentId, f.placement.workspaceId));
+  assert.equal(f.topology.placements.has(f.placement.workspaceId), true);
+  assert.ok((await savedAgents(f)).includes(agentId));
+  await f.topology.closeAgent(agentId, f.placement.workspaceId);
+  assert.deepEqual(f.archived, [[agentId, f.placement.workspaceId]]);
+  assert.equal(f.topology.placements.has(f.placement.workspaceId), false);
+  assert.deepEqual(f.current.panes, f.replacementPanes);
+  assert.deepEqual(f.calls, []);
+});
+
+test("dead-server archive claim blocks retirement until the claim is released", async (t) => {
+  const agentId = "claimed-dead-server-pi";
+  const f = await exitedAgentFixture(t, agentId);
+  f.options.archiveAgent = async (...args) => {
+    f.archived.push(args);
+    return true;
+  };
+  const release = await claimAgentArchive(agentId, f.options.launchDirectory);
+  t.after(release);
+
+  await assert.rejects(f.topology.closeAgent(agentId, f.placement.workspaceId));
+  assert.equal(f.topology.placements.has(f.placement.workspaceId), true);
+  assert.deepEqual(f.archived, []);
+  await release();
+  await f.topology.closeAgent(agentId, f.placement.workspaceId);
+  assert.deepEqual(f.archived, [[agentId, f.placement.workspaceId]]);
+});
+
+test("unverified socket failure does not retire a dead server binding", async (t) => {
+  const agentId = "uncertain-dead-server-pi";
+  const f = await exitedAgentFixture(t, agentId);
+  f.options.snapshot = async () => {
+    throw new Error("timeout");
+  };
+  f.options.archiveAgent = async () => {
+    assert.fail("unknown failures must not archive");
+  };
+
+  await assert.rejects(f.topology.closeAgent(agentId, f.placement.workspaceId));
+  assert.equal(f.topology.placements.has(f.placement.workspaceId), true);
+  assert.ok((await savedAgents(f)).includes(agentId));
+  assert.deepEqual(f.calls, []);
+});
+
+test("replacement identity alone does not prove an old server exited", async (t) => {
+  const stat = await fs.readFile("/proc/self/stat", "utf8");
+  const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  const agentId = "live-old-server-pi";
+  const f = await fixture(t);
+  f.current.serverId = `${process.pid}:${start}:456`;
+  f.current.panes[1].agentId = agentId;
+  const archived = [];
+  f.options.archiveAgent = async (...args) => {
+    archived.push(args);
+    return true;
+  };
+  await f.topology.start();
+  f.topology.stop();
+  const placement = [...f.topology.placements.values()].find((p) => p.tmuxWindowId === "@2");
+  f.current.serverId = "another-incarnation";
+
+  await assert.rejects(f.topology.closeAgent(agentId, placement.workspaceId));
+  assert.deepEqual(archived, []);
+  assert.equal(f.topology.placements.has(placement.workspaceId), true);
+  assert.ok((await savedAgents(f)).includes(agentId));
+  assert.deepEqual(f.calls, []);
+});
+
+test("workspace close keeps stale server validation", async (t) => {
+  const f = await fixture(t);
+  await f.topology.start();
+  f.topology.stop();
+  const placement = [...f.topology.placements.values()][0];
+  f.current.serverId = "replacement-incarnation";
+
+  await assert.rejects(f.topology.closeWorkspace(placement.workspaceId));
+  assert.equal(f.topology.placements.has(placement.workspaceId), true);
+  assert.deepEqual(f.calls, []);
 });
 
 test("metadata-only retirement probe handles known successor but never closes live, missing or unknown owners", async (t) => {
@@ -1203,17 +1373,11 @@ for (const guard of [
   });
 }
 
-for (const guard of [
-  "unknown owner",
-  "callback unavailable",
-  "changed incarnation",
-  "return of old owner",
-]) {
+for (const guard of ["unknown owner", "callback unavailable", "return of old owner"]) {
   test(`explicit ghost close refuses uncertainty without fallthrough: ${guard}`, async (t) => {
     const f = await ghostFixture(t);
     if (guard === "unknown owner") delete f.current.panes[1].agentId;
     if (guard === "callback unavailable") delete f.options.archiveAgent;
-    if (guard === "changed incarnation") f.current.serverId = "restarted";
     if (guard === "return of old owner") {
       let reads = 0;
       f.options.snapshot = async () => {

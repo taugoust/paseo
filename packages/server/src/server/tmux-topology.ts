@@ -277,6 +277,14 @@ async function serverConfirmedGone(serverId: string): Promise<boolean> {
   const alive = owner && !["Z", "X", "x"].includes(owner.state);
   return !(alive && owner.startToken.endsWith(`:${start}`));
 }
+function isMissingTmuxServerError(error: unknown, socket: string): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const err = error as NodeJS.ErrnoException & { stderr?: string };
+  return (
+    (err.code === "ENOENT" && err.path === socket) ||
+    /no server running on |Connection refused|No such file or directory/.test(err.stderr ?? "")
+  );
+}
 export async function readSnapshot(
   socket: string,
   run: Run = runTmux,
@@ -1437,7 +1445,20 @@ export class TmuxTopology {
       if (candidates.length === 1) record = candidates[0];
       else if (candidates.length === 0) record = this.retiredAgents.get(agentId);
       if (!record || (workspaceId && workspaceId !== record.workspaceId)) return false;
-      const snapshot = await (this.options.snapshot ?? readSnapshot)(record.socket);
+      let snapshot: Snapshot;
+      try {
+        snapshot = await (this.options.snapshot ?? readSnapshot)(record.socket);
+      } catch (error) {
+        if (
+          isMissingTmuxServerError(error, record.socket) &&
+          (await serverConfirmedGone(record.serverId))
+        )
+          return false;
+        throw error;
+      }
+      if (snapshot.serverId !== record.serverId && !(await serverConfirmedGone(record.serverId))) {
+        throw new Error("Stale tmux server placement. Refresh projects.");
+      }
       if (this.successor(record, snapshot) && !this.options.archiveAgent) {
         throw new Error(
           "Superseded Pi owner archive callback unavailable; refusing provider cancellation",
@@ -1489,17 +1510,46 @@ export class TmuxTopology {
     return servers;
   }
 
+  private async archiveAgentFromExitedServer(
+    agentId: string,
+    server: Pick<Snapshot, "socket" | "serverId">,
+    workspaceId: string | undefined,
+  ): Promise<boolean> {
+    const archiveAgent = this.options.archiveAgent;
+    if (!workspaceId || !archiveAgent) throw new Error("Tmux archive was not confirmed.");
+    const release = await claimAgentArchive(agentId, this.options.launchDirectory);
+    if (!release) throw new Error("Tmux archive was not confirmed.");
+    try {
+      if ((await archiveAgent(agentId, workspaceId)) !== true)
+        throw new Error("Tmux archive was not confirmed.");
+      await this.retireAgentFromExitedServer(agentId, server, workspaceId);
+      return true;
+    } finally {
+      await release();
+    }
+  }
   private async retireAgentFromExitedServer(
     agentId: string,
     server: Pick<Snapshot, "socket" | "serverId">,
+    workspaceId: string,
   ): Promise<void> {
     for (const [key, record] of this.paneAgents) {
-      if (record.agentId === agentId) {
+      if (
+        record.agentId === agentId &&
+        record.socket === server.socket &&
+        record.serverId === server.serverId
+      ) {
         this.paneAgents.delete(key);
       }
     }
-    this.retiredAgents.delete(agentId);
-    await this.applySnapshot({ ...server, sessions: [], panes: [] });
+    const receipt = this.retiredAgents.get(agentId);
+    if (receipt?.socket === server.socket && receipt.serverId === server.serverId)
+      this.retiredAgents.delete(agentId);
+    const placement = this.placements.get(workspaceId);
+    if (placement?.tmuxSocket === server.socket && placement.tmuxServerId === server.serverId) {
+      await this.options.workspaceRegistry.archive(workspaceId, new Date().toISOString());
+      this.placements.delete(workspaceId);
+    }
     await this.persist();
   }
 
@@ -1522,40 +1572,83 @@ export class TmuxTopology {
       }
       if (servers.size !== 1)
         throw new Error("Ambiguous tmux agent placement; refresh before closing the Pi tab");
-      const p = [...servers.values()][0]!;
-      let snapshot: Snapshot;
-      try {
-        snapshot = await (this.options.snapshot ?? readSnapshot)(p.socket);
-      } catch (error) {
-        // Nothing answers on the socket and the agent's server has verifiably exited, so its
-        // pane is gone with it. Any other failure stays an uncertain close.
-        if (!(await serverConfirmedGone(p.serverId))) throw error;
-        await this.retireAgentFromExitedServer(agentId, p);
-        return true;
-      }
-      // A different server on the same socket is a restart, not absence.
-      if (snapshot.serverId !== p.serverId)
-        throw new Error("Stale tmux server placement; refresh projects");
-      const panes = new Set(
-        snapshot.panes
-          .filter((pane) => pane.agent && pane.agentId === agentId)
-          .map((pane) => pane.id),
+      return this.closeAgentOnServer(
+        agentId,
+        workspaceId,
+        historyOnly,
+        candidates,
+        receipt,
+        [...servers.values()][0]!,
       );
-      // Only an unactivated history snapshot with no recorded or live pane
-      // owner may use ordinary archival. Never bypass stale-owner protection.
-      if (
-        panes.size === 0 &&
-        (await this.retireMissingAgentPane(workspaceId, historyOnly, candidates, receipt, snapshot))
-      )
-        return true;
-      if (panes.size === 0 && candidates.length === 0 && !receipt && historyOnly) return false;
-      if (panes.size !== 1)
-        throw new Error("Pi pane ownership changed or is unavailable; refresh before closing");
-      await this.applySnapshot(snapshot);
-      await this.run(p.socket, ["kill-pane", "-t", [...panes][0]!]);
-      await this.reconcileClosed(snapshot);
-      return true;
     });
+  }
+  private async closeAgentOnServer(
+    agentId: string,
+    workspaceId: string | undefined,
+    historyOnly: boolean,
+    candidates: AgentPane[],
+    receipt: AgentPane | undefined,
+    server: Pick<Snapshot, "socket" | "serverId">,
+  ): Promise<boolean> {
+    let snapshot: Snapshot;
+    try {
+      snapshot = await (this.options.snapshot ?? readSnapshot)(server.socket);
+    } catch (error) {
+      if (!isMissingTmuxServerError(error, server.socket)) throw error;
+      return this.archiveAgentAfterServerExit(agentId, server, workspaceId, candidates, receipt);
+    }
+    if (snapshot.serverId !== server.serverId)
+      return this.archiveAgentAfterServerExit(agentId, server, workspaceId, candidates, receipt);
+    return this.closeAgentInSnapshot(
+      agentId,
+      workspaceId,
+      historyOnly,
+      candidates,
+      receipt,
+      snapshot,
+      server.socket,
+    );
+  }
+  private async archiveAgentAfterServerExit(
+    agentId: string,
+    server: Pick<Snapshot, "socket" | "serverId">,
+    workspaceId: string | undefined,
+    candidates: AgentPane[],
+    receipt: AgentPane | undefined,
+  ): Promise<boolean> {
+    if (!(await serverConfirmedGone(server.serverId)))
+      throw new Error("Stale tmux server placement. Refresh projects.");
+    const targetWorkspaceId = workspaceId ?? candidates[0]?.workspaceId ?? receipt?.workspaceId;
+    return this.archiveAgentFromExitedServer(agentId, server, targetWorkspaceId);
+  }
+  private async closeAgentInSnapshot(
+    agentId: string,
+    workspaceId: string | undefined,
+    historyOnly: boolean,
+    candidates: AgentPane[],
+    receipt: AgentPane | undefined,
+    snapshot: Snapshot,
+    socket: string,
+  ): Promise<boolean> {
+    const panes = new Set(
+      snapshot.panes
+        .filter((pane) => pane.agent && pane.agentId === agentId)
+        .map((pane) => pane.id),
+    );
+    // Only an unactivated history snapshot with no recorded or live pane
+    // owner may use ordinary archival. Never bypass stale-owner protection.
+    if (
+      panes.size === 0 &&
+      (await this.retireMissingAgentPane(workspaceId, historyOnly, candidates, receipt, snapshot))
+    )
+      return true;
+    if (panes.size === 0 && candidates.length === 0 && !receipt && historyOnly) return false;
+    if (panes.size !== 1)
+      throw new Error("Pi pane ownership changed or is unavailable; refresh before closing");
+    await this.applySnapshot(snapshot);
+    await this.run(socket, ["kill-pane", "-t", [...panes][0]!]);
+    await this.reconcileClosed(snapshot);
+    return true;
   }
   closeWorkspace(workspaceId: string): Promise<boolean> {
     if (!workspaceId.startsWith("wks_tmux_")) return Promise.resolve(false);
