@@ -513,6 +513,21 @@ test("ordinary→agent and pane move detach proxies only, never kill user panes"
   assert.deepEqual(f.calls, []);
 });
 
+test("dead panes get no pane bridge and a pane that dies loses its bridge", async (t) => {
+  const f = await fixture(t);
+  f.current.panes[0].dead = true;
+  await f.topology.start();
+  await f.topology.reconcile();
+  assert.equal(f.creates.length, 0);
+  f.current.panes[0].dead = false;
+  await f.topology.reconcile();
+  assert.equal(f.creates.length, 1);
+  f.current.panes[0].dead = true;
+  await f.topology.reconcile();
+  assert.equal(f.detaches.length, 1);
+  assert.deepEqual(f.calls, []);
+});
+
 test("UI terminal creation allocates pane in exact workspace and close alone kills it", async (t) => {
   const f = await fixture(t);
   await f.topology.start();

@@ -413,6 +413,7 @@ export async function readSnapshot(
             cwd: f[4]!,
             command: f[5]!,
             infrastructure: f[6] === `1` || f[7] === `1` || launch === "foreground-staged",
+            dead: f[16] === "1",
           },
           owner,
           { backgroundJob, managedLaunch: launch === "background" },
@@ -1064,6 +1065,13 @@ export class TmuxTopology {
             workspaceId: window.workspaceId,
           });
         }
+        continue;
+      }
+      if (pane.dead) {
+        // Each pane bridge is its own tmux control client. Dead panes pile up
+        // as workers finish, so bridging them can overload the tmux server.
+        if (terminalManager.getTerminal(key)) terminalManager.killTerminal(key);
+        this.paneTerminals.delete(key);
         continue;
       }
       if (existing && existing.workspaceId !== window.workspaceId) {
