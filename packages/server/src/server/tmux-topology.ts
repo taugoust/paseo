@@ -41,6 +41,7 @@ export interface Pane {
   backgroundJob?: boolean;
   backgroundJobName?: string;
   managedLaunch?: boolean;
+  dead?: boolean;
 }
 export interface Snapshot {
   socket: string;
