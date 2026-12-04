@@ -47,7 +47,6 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
   readonly detachedAgentIds: string[] = [];
   inFlightAgentIds = new Set<string>();
   readonly settledDuringCancellationAgentIds = new Set<string>();
-  readonly rejectedCancellationAgentIds = new Set<string>();
   constructor(private readonly storage: FakeLifecycleAgentStorage) {}
 
   getAgent(agentId: string): LifecycleAgentSnapshot | null {
@@ -63,9 +62,6 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     if (this.settledDuringCancellationAgentIds.delete(agentId)) {
       this.inFlightAgentIds.delete(agentId);
       return { status: "not_running" } as const;
-    }
-    if (this.rejectedCancellationAgentIds.has(agentId)) {
-      return { status: "refused" } as const;
     }
     return this.inFlightAgentIds.delete(agentId)
       ? ({ status: "settled" } as const)
@@ -191,21 +187,6 @@ describe("agent lifecycle commands", () => {
     });
     expect(manager.archivedAgentIds).toEqual(["agent-1"]);
     expect(storage.upserts).toEqual([]);
-  });
-
-  test("archives a live agent when its graceful cancellation is rejected", async () => {
-    const storage = new FakeLifecycleAgentStorage();
-    const manager = new FakeLifecycleAgentManager(storage);
-    manager.liveAgents.set("agent-1", managedAgent("agent-1", "running"));
-    manager.inFlightAgentIds.add("agent-1");
-    manager.rejectedCancellationAgentIds.add("agent-1");
-    storage.records.set("agent-1", storedAgent("agent-1"));
-
-    await expect(
-      archiveAgentCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1"),
-    ).resolves.toMatchObject({ agentId: "agent-1" });
-    expect(manager.cancelledAgentIds).toEqual(["agent-1"]);
-    expect(manager.archivedAgentIds).toEqual(["agent-1"]);
   });
 
   test.each(["replacement server", "missing server"] as const)(

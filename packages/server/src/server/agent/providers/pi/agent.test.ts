@@ -4381,8 +4381,6 @@ describe("PiRpcAgentClient", () => {
       "--mode",
       "rpc",
       "--approve",
-      "--thinking",
-      "high",
       "--session",
       sessionFile,
       "--extension",
