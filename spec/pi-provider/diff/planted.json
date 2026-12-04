@@ -1,0 +1,138 @@
+[
+  {
+    "id": "turn-ends-at-agent-end",
+    "file": "packages/server/src/server/agent/providers/pi/agent.ts",
+    "find": "      if (event.willRetry === undefined) {",
+    "replace": "      if (!event.willRetry) {",
+    "adapters": ["turns"],
+    "why": "A turn is reported finished at agent_end, before Pi settles, so the next message can start while Pi still works on the last run."
+  },
+  {
+    "id": "clear-queue-error-swallowed",
+    "file": "packages/server/src/server/agent/providers/pi/agent.ts",
+    "find": "      if (!isPiMissingClearQueueRpc(error)) {\n        throw error;\n      }",
+    "replace": "      if (!isPiMissingClearQueueRpc(error)) {\n        void error;\n      }",
+    "adapters": ["turns"],
+    "why": "When Pi refuses clear_queue, Stop carries on and aborts as if it had worked, and the user never learns that Stop failed."
+  },
+  {
+    "id": "abort-after-new-run",
+    "file": "packages/server/src/server/agent/providers/pi/agent.ts",
+    "find": "      this.runAdmissionEpoch !== epoch ||\n      this.activeTurnId !== turnId ||",
+    "replace": "      this.activeTurnId !== turnId ||",
+    "adapters": ["turns"],
+    "why": "A Stop whose run already ended aborts the next run Pi starts on its own, so work the user never stopped is canceled."
+  },
+  {
+    "id": "crash-keeps-autonomous-turn",
+    "file": "packages/server/src/server/agent/providers/pi/agent.ts",
+    "find": "    this.rejectAllExtensionResults(new Error(error));\n    if (!this.activeTurnId && !this.activeTurnStarted) {",
+    "replace": "    this.rejectAllExtensionResults(new Error(error));\n    if (!this.activeTurnId) {",
+    "adapters": ["turns"],
+    "why": "When Pi crashes during a run it started by itself, the turn never ends and the agent shows as running forever."
+  },
+  {
+    "id": "stop-timeout-retires-any-turn",
+    "file": "packages/server/src/server/agent/providers/jsonl-rpc-process.ts",
+    "find": "error instanceof JsonlRpcRequestTimeout && !this.exited && canRetire?.()",
+    "replace": "error instanceof JsonlRpcRequestTimeout && !this.exited && canRetire !== undefined",
+    "adapters": ["turns"],
+    "why": "A stop request that times out kills Pi even when its turn already ended, which kills the run the user started next."
+  },
+  {
+    "id": "retire-with-sigterm",
+    "file": "packages/server/src/server/agent/providers/jsonl-rpc-process.ts",
+    "find": "gracefulSignal: this.stopTimedOut ? \"SIGKILL\" : \"SIGTERM\",",
+    "replace": "gracefulSignal: \"SIGTERM\",",
+    "adapters": ["turns"],
+    "why": "A Pi that stopped answering gets only SIGTERM, so a hung Pi and its tool processes may keep running after Stop."
+  },
+  {
+    "id": "clear-queue-never-times-out",
+    "file": "packages/server/src/server/agent/providers/pi/cli-runtime.ts",
+    "find": "await this.requestStopWork({ type: \"clear_queue\" }, canRetire);",
+    "replace": "await this.requestStopWork({ type: \"clear_queue\" });",
+    "adapters": ["turns"],
+    "why": "When Pi never answers clear_queue, Stop waits forever instead of retiring Pi after 5 s, so a stuck run cannot be stopped."
+  },
+  {
+    "id": "acknowledged-counts-as-settled",
+    "file": "packages/server/src/server/agent/agent-manager.ts",
+    "find": "    if (run.settled) {\n      return { status: \"settled\" };",
+    "replace": "    if (run.settled || request.status === \"acknowledged\") {\n      return { status: \"settled\" };",
+    "adapters": ["turns", "archive"],
+    "why": "Stop reports a run stopped as soon as Pi acknowledged the interrupt, so archive closes a session whose run is still working."
+  },
+  {
+    "id": "switch-cancel-not-refused",
+    "file": "packages/server/src/server/agent/agent-manager.ts",
+    "find": "return this.providerSwitchReservations.has(agentId)",
+    "replace": "return this.pendingCancellations.has(agentId)",
+    "adapters": ["archive"],
+    "why": "Stop during a provider switch says nothing is running instead of telling the user that the switch holds the agent."
+  },
+  {
+    "id": "settle-window-without-ack",
+    "file": "packages/server/src/server/agent/agent-manager.ts",
+    "find": "request.status === \"acknowledged\")\n        await this.waitWithTimeout({",
+    "replace": "request.status !== \"failed\")\n        await this.waitWithTimeout({",
+    "adapters": ["turns"],
+    "why": "When Pi never answers the interrupt, Stop still waits out the settlement window, so the user waits 2 s longer for an answer."
+  },
+  {
+    "id": "failed-interrupt-in-progress",
+    "file": "packages/server/src/server/agent/agent-manager.ts",
+    "find": "    if (request.status === \"failed\") {\n      return { status: \"refused\", error: request.error };",
+    "replace": "    if (request.status === \"failed\" && run.settled) {\n      return { status: \"refused\", error: request.error };",
+    "adapters": ["turns"],
+    "why": "A Stop that Pi refused looks like it is still working, so the user gets no error and keeps waiting."
+  },
+  {
+    "id": "switch-not-in-flight",
+    "file": "packages/server/src/server/agent/agent-manager.ts",
+    "find": "return current !== undefined && current.token !== ignoreToken;",
+    "replace": "return current !== undefined && current.token === ignoreToken;",
+    "adapters": ["archive"],
+    "why": "During a provider switch the agent looks idle, so a send or an archive can slip in between the old and the new provider."
+  },
+  {
+    "id": "archive-accepts-in-progress",
+    "file": "packages/server/src/server/agent/lifecycle-command.ts",
+    "find": "if (cancellation.status !== \"settled\" && cancellation.status !== \"not_running\")",
+    "replace": "if (cancellation.status === \"refused\")",
+    "adapters": ["archive"],
+    "why": "Archive goes ahead while the run is still working when Stop only reports it in progress, closing the session mid-run."
+  },
+  {
+    "id": "remove-keeps-hide",
+    "file": "packages/server/src/server/agent/provider-subagents/store.ts",
+    "find": "      this.hidden.get(parentAgentId)?.delete(event.id);\n",
+    "replace": "",
+    "adapters": ["subagents"],
+    "why": "A child the provider removed and then reported again stays invisible to the user."
+  },
+  {
+    "id": "remove-unheld-keeps-hide",
+    "file": "packages/server/src/server/agent/provider-subagents/store.ts",
+    "find": "      this.hidden.get(parentAgentId)?.delete(event.id);\n      if (!(await this.timeline.removeChild(scope))) return null;",
+    "replace": "      if (!(await this.timeline.removeChild(scope))) return null;\n      this.hidden.get(parentAgentId)?.delete(event.id);",
+    "adapters": ["subagents"],
+    "why": "Removing a hidden child that has no descriptor yet keeps the hide, so the child stays invisible when the provider reports it later."
+  },
+  {
+    "id": "list-ignores-hide",
+    "file": "packages/server/src/server/agent/provider-subagents/store.ts",
+    "find": "!child.retired && child.descriptor && !this.isHidden(parentAgentId, child.subagentId)",
+    "replace": "!child.retired && child.descriptor",
+    "adapters": ["subagents"],
+    "why": "A child the provider hid is listed again as soon as it reports anything."
+  },
+  {
+    "id": "replay-skips-hides",
+    "file": "packages/server/src/server/agent/provider-subagents/store.ts",
+    "find": "if (held.has(event.id) && event.type !== \"hide\") continue;",
+    "replace": "if (held.has(event.id)) continue;",
+    "adapters": ["subagents"],
+    "why": "After a daemon restart, reading the history no longer hides the children the provider hid, so they come back for good."
+  }
+]
