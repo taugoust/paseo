@@ -1,0 +1,42 @@
+[
+  {
+    "adapter": "turns",
+    "rule": "requests-missing-after-cancel",
+    "bug": "A: Stop reuses a failed interrupt"
+  },
+  {
+    "adapter": "turns",
+    "rule": "terminals-missing-after-piSettle",
+    "bug": "B: a refused clear_queue keeps the interruption"
+  },
+  {
+    "adapter": "turns",
+    "rule": "requests-missing-after-piClear",
+    "bug": "E: a second autonomous run takes the turn from Stop"
+  },
+  {
+    "adapter": "archive",
+    "rule": "requests-missing-after-cancel",
+    "bug": "A: Stop reuses a failed interrupt"
+  },
+  {
+    "adapter": "archive",
+    "rule": "requests-missing-after-piClear",
+    "bug": "E: a second autonomous run takes the turn from Stop"
+  },
+  {
+    "adapter": "archive",
+    "rule": "terminals-missing-after-stopTimeout",
+    "bug": "E: a second autonomous run takes the turn from Stop"
+  },
+  {
+    "adapter": "subagents",
+    "rule": "listed-extra-after-restart",
+    "bug": "C: hides live only in memory"
+  },
+  {
+    "adapter": "subagents",
+    "rule": "listed-missing-after-replay",
+    "bug": "D: replay hides a child a later remove re-listed"
+  }
+]

@@ -60,6 +60,24 @@
             assert packages.desktop.meta.license.spdxId == license;
             pkgs.runCommand "paseo-license-metadata" { } "touch $out";
         }
+        # The Quint reference models in spec/ and their differential tests.
+        // import ./nix/spec-check.nix {
+          inherit pkgs;
+          inherit (packages) paseo;
+        }
+      );
+
+      apps = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+        in
+        {
+          spec = {
+            type = "app";
+            program = "${import ./nix/spec-app.nix { inherit pkgs; }}/bin/spec";
+          };
+        }
       );
 
       nixosModules.default = self.nixosModules.paseo;
