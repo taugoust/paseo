@@ -24,6 +24,8 @@ let
     "/tsconfig.base.json"
     "/tsconfig.json"
     "/scripts/build-daemon-web-ui.mjs"
+    "/scripts/precompress-assets.mjs"
+    "/scripts/is-main-module.mjs"
     "/scripts/postinstall-patches.mjs"
     # npm needs every workspace's manifest to resolve the workspace layout.
     "/plugins/package.json"

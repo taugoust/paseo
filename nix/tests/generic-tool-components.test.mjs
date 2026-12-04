@@ -59,6 +59,7 @@ const mocks = {
   "./diff-viewer": { DiffViewer: "DiffViewer" },
   "./code-insets": { getCodeInsets: () => ({ horizontal: 0, vertical: 0 }) },
   "@/constants/platform": { isWeb: true },
+  "@/components/ui/scroll-view": { ScrollView: "ScrollView" },
 };
 const module = new vm.SourceTextModule(compiled, {
   context,

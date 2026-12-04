@@ -58,6 +58,7 @@ const { appendTodoList } = compileDeclarations(
     "simpleHash",
     "createTimelineId",
     "createUniqueTimelineId",
+    "advanceTimelinePosition",
     "appendTodoList",
     "taskStatus",
     "taskKey",
