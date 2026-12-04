@@ -1,0 +1,110 @@
+[
+  {
+    "name": "retire Pi for an interruption that lost the turn",
+    "file": "session.qnt",
+    "find": ["  pure def canRetire(s: S, k: int): bool = owns(s, k)"],
+    "replace": ["  pure def canRetire(s: S, k: int): bool = true"],
+    "invariant": "retireOnlyOwned",
+    "test": "staleInterruptionDoesNotRetireTest"
+  },
+  {
+    "name": "an abort answer cancels a turn its interruption does not own",
+    "file": "session.qnt",
+    "find": ["    val s1 = if (owns(s, k)) settle(s, TermCanceled, s.ses.bound) else s"],
+    "replace": [
+      "    val s1 = if (s.ses.turn != NoSlot) settle(s, TermCanceled, s.ses.bound) else s"
+    ],
+    "invariant": "cancelNeedsStop",
+    "step": "calmStep"
+  },
+  {
+    "name": "a run that ends during Stop settles before the abort answer",
+    "file": "session.qnt",
+    "find": ["      if (s.ses.owner != 0 and s.ses.endKind != EndDone)"],
+    "replace": ["      if (false)"],
+    "invariant": "safety",
+    "test": "endDuringStopIsDeferredTest"
+  },
+  {
+    "name": "a failed interruption keeps the turn",
+    "file": "session.qnt",
+    "find": ["      else if (s.ses.owner == k) s.with(\"ses\", s.ses.with(\"owner\", 0))"],
+    "replace": ["      else if (false) s"],
+    "invariant": "recoverable",
+    "test": "failedInterruptReleasesTurnTest"
+  },
+  {
+    "name": "a settled turn stays active",
+    "file": "session.qnt",
+    "find": ["        .with(\"turn\", NoSlot)", "        .with(\"bound\", 0)"],
+    "replace": ["        .with(\"bound\", 0)"],
+    "invariant": "stoppedOnce",
+    "step": "calmStep"
+  },
+  {
+    "name": "a process exit leaves the turn running",
+    "file": "session.qnt",
+    "find": [
+      "      if (s1.ses.turn != NoSlot)",
+      "        settle(s1, if (exit == ExitStopped) TermCanceled else TermFailed, 0)"
+    ],
+    "replace": ["      if (false) s1"],
+    "invariant": "exitSettles",
+    "test": "crashFailsTurnTest"
+  },
+  {
+    "name": "Stop reuses a failed interruption",
+    "file": "manager.qnt",
+    "find": ["    s.mgr.intr == 0 or intrOf(s, s.mgr.intr).stage == IFailed"],
+    "replace": ["    s.mgr.intr == 0"],
+    "invariant": "recoverable",
+    "test": "failedInterruptIsRetriedTest"
+  },
+  {
+    "name": "archive goes ahead after a cancel that did not settle the run",
+    "file": "manager.qnt",
+    "find": ["        if (r == ResSettled or r == ResNotRunning) archiveDone(s1)"],
+    "replace": ["        if (r != ResPending) archiveDone(s1)"],
+    "invariant": "archiveAfterStop",
+    "test": "archiveRefusedWhileRunningTest"
+  },
+  {
+    "name": "a cancel during a switch answers not running",
+    "file": "manager.qnt",
+    "find": [
+      "      val result =",
+      "        if (s.mgr.switching == SwReserved) ResRefused(ReasonSwitching) else ResNotRunning"
+    ],
+    "replace": ["      val result =", "        ResNotRunning"],
+    "invariant": "switchCancelRefused",
+    "test": "switchRefusesCancelTest"
+  },
+  {
+    "name": "a daemon restart forgets hides",
+    "file": "subagents.qnt",
+    "find": ["    s.with(\"subs\", s.subs.with(\"restarts\", s.subs.restarts + 1))"],
+    "replace": [
+      "    s.with(\"subs\", s.subs.with(\"restarts\", s.subs.restarts + 1).with(\"hidden\", Set()))"
+    ],
+    "invariant": "hiddenStaysHidden",
+    "test": "hiddenSurvivesRestartTest"
+  },
+  {
+    "name": "Pi answers abort before the run settled",
+    "file": "session.qnt",
+    "find": ["    val s3 = if (isEnded(s2.pi.phase)) doSettleRun(s2) else s2"],
+    "replace": ["    val s3 = s2"],
+    "invariant": "noLateRun",
+    "step": "calmStep"
+  },
+  {
+    "name": "a second run does not continue the waiting turn",
+    "file": "session.qnt",
+    "find": [
+      "    else bind(s1.with(\"ses\", s1.ses.with(\"ended\", false).with(\"deferred\", false)), r)"
+    ],
+    "replace": ["    else if (s.ses.bound == 0) bind(s1, r)", "    else s1"],
+    "invariant": "noLateRun",
+    "test": "secondRunCompletesTurnTest"
+  }
+]

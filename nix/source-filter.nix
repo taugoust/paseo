@@ -22,6 +22,8 @@ let
     "/.claude"
     "/.codex"
     "/docker"
+    # The Quint reference models. Their checks build their own sources (nix/spec-check.nix).
+    "/spec"
   ];
 in
 !(lib.any (prefix: lib.hasPrefix prefix relPath) excludedPrefixes)
