@@ -52,6 +52,7 @@ const SAFETY = [
   "noLateRun",
   "archiveAfterStop",
   "switchCancelRefused",
+  "replaceInterrupts",
   "hiddenStaysHidden",
   "storeMatchesLog",
 ];
@@ -84,7 +85,14 @@ const WITNESSES = [
   ["w_archived", "runStep"],
   ["w_archiveRefused", "runStep"],
   ["w_secondRun", "calmStep"],
+  ["w_secondRunAborted", "calmStep"],
+  ["w_secondRunRetired", "turnStep"],
+  ["w_replaceWaited", "calmStep"],
+  ["w_replaceRefused", "turnStep"],
+  ["w_replaceFailed", "turnStep"],
+  ["w_refusedReplaceCompleted", "runStep"],
   ["w_hiddenAfterRestart", "subStep"],
+  ["w_relistedAfterRemove", "subStep"],
 ];
 
 function quint(args, cwd = here) {

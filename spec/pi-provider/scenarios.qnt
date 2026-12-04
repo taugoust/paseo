@@ -23,6 +23,7 @@ module scenarios {
   action stopTimeout = move("stopTimeout", canStopTimeout(s), doStopTimeout(s))
   action rejectStop(r: Rpc): bool = move("piRejectStop", canRejectStop(s, r), doRejectStop(s, r))
   action archive = move("archive", canArchive(s), doArchive(s))
+  action replace = move("replace", canReplace(s), doReplace(s))
   action sub(e: SubEv): bool = move("subEvent", canLive(s), doLive(s, e))
 
   pure def result(st: S, w: int): Result = waiterOf(st, w).result
@@ -118,6 +119,69 @@ module scenarios {
       .then(stopTimeout)
       .expect(not(s.pi.retired) and s.pi.alive and intrOf(s, 1).stage == IFailed)
       .expect(s.ses.turn == TurnSlot(2))
+
+  // A run fails during Stop and Pi then refuses the abort. The failure ends the turn, so Stop
+  // and a waiting replacement see the run settled.
+  run abortRefusedAfterFailedRunTest =
+    init
+      .then(send)
+      .then(accept(1, DispStarted))
+      .then(cancel)
+      .then(end(EndError))
+      .then(settleRun)
+      .then(clear(1))
+      .then(rejectStop(RpcAbort(1)))
+      .expect(all {
+        s.ses.terms == [(TurnSlot(1), TermFailed, 1)],
+        result(s, 1) == ResSettled,
+        s.mgr.active == NoSlot,
+      })
+
+  // ---------------------------------------------------------------- Replace
+  // A replacing send stops the run first. Its prompt goes out once the run settled.
+  run replaceAfterStopTest =
+    init
+      .then(send)
+      .then(accept(1, DispStarted))
+      .then(replace)
+      .expect(s.mgr.replacing == RepWaiting and s.pi.rpcs == [RpcClear(1)])
+      .then(clear(1))
+      .expect(s.mgr.replacing == RepWaiting and s.mgr.active == TurnSlot(1))
+      .then(abort(1))
+      .expect(all {
+        s.ses.terms == [(TurnSlot(1), TermCanceled, 1)],
+        s.mgr.replacing == RepDone,
+        s.ses.turn == TurnSlot(2),
+        s.pi.rpcs == [RpcPrompt(2)],
+      })
+
+  // Without a run a replacing send is a plain send.
+  run replaceWhenIdleTest =
+    init
+      .then(replace)
+      .expect(s.mgr.replacing == RepDone and s.ses.turn == TurnSlot(1))
+
+  // A failed interrupt refuses the replacement and leaves the run alone. The run then
+  // completes, and nothing waits for it any more.
+  run replaceRefusedTest =
+    init
+      .then(send)
+      .then(accept(1, DispStarted))
+      .then(replace)
+      .then(rejectStop(RpcClear(1)))
+      .expect(s.mgr.replacing == RepRefused and s.mgr.active == TurnSlot(1))
+      .then(end(EndDone))
+      .then(settleRun)
+      .expect(s.ses.terms == [(TurnSlot(1), TermCompleted, 1)] and s.mgr.active == NoSlot)
+
+  // The process goes with the run, so the replacement cannot start.
+  run replaceAfterCrashFailsTest =
+    init
+      .then(send)
+      .then(accept(1, DispStarted))
+      .then(replace)
+      .then(move("piCrash", canCrash(s), doCrash(s)))
+      .expect(s.mgr.replacing == RepFailed and s.ses.turn == NoSlot)
 
   // ---------------------------------------------------------------- Bugs
   // The run fails during Stop, then Pi starts another run before it answers clear_queue. The

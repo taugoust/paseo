@@ -7,3 +7,9 @@ export const name = "archive";
 export const step = "runStep";
 export const traces = 200;
 export const maxSteps = 20;
+export const witnesses = [
+  { invariant: "w_archiveRefused", step: "runStep" },
+  { invariant: "w_switchRefused", step: "runStep" },
+  { invariant: "w_secondRunAborted", step: "runStep", samples: 4000, seeds: 2 },
+  { invariant: "w_secondRunRetired", step: "runStep", samples: 4000, seeds: 2 },
+];

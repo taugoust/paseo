@@ -106,5 +106,15 @@
     "replace": ["    else if (s.ses.bound == 0) bind(s1, r)", "    else s1"],
     "invariant": "noLateRun",
     "test": "secondRunCompletesTurnTest"
+  },
+  {
+    "name": "a replacing send goes out before the run it replaces settled",
+    "file": "manager.qnt",
+    "find": ["    if (s.mgr.active == NoSlot) withRep(doSend(s), RepDone)"],
+    "replace": [
+      "    if (true) withRep(doSend(s.with(\"ses\", s.ses.with(\"turn\", NoSlot))), RepDone)"
+    ],
+    "invariant": "runsAgree",
+    "test": "replaceAfterStopTest"
   }
 ]

@@ -53,6 +53,7 @@ module provider {
     nondet w = CANCELS.oneOf()
     any {
       move("send", canSend(s), doSend(s)),
+      move("replace", canReplace(s), doReplace(s)),
       move("cancel", canCancel(s), doCancel(s)),
       move("archive", canArchive(s), doArchive(s)),
       move("ackTimeout", canAckTimeout(s, w), doAckTimeout(s, w)),
@@ -82,6 +83,7 @@ module provider {
     nondet w = CANCELS.oneOf()
     any {
       move("send", canSend(s), doSend(s)),
+      move("replace", canReplace(s), doReplace(s)),
       move("cancel", canCancel(s), doCancel(s)),
       move("ackTimeout", canAckTimeout(s, w), doAckTimeout(s, w)),
       move("settleTimeout", canSettleTimeout(s, w), doSettleTimeout(s, w)),
@@ -156,6 +158,10 @@ module provider {
     x.duringSwitch implies x.result == ResRefused(ReasonSwitching)
   })
 
+  // A waiting replacement has an interruption working on the run it replaces.
+  val replaceInterrupts = s.mgr.replacing == RepWaiting implies
+    (s.mgr.active != NoSlot and s.mgr.intr != 0)
+
   // A child the provider hid is never listed.
   val hiddenStaysHidden =
     CHILDREN.forall(c => hiddenInLog(s.subs, c) implies not(listed(s.subs, c)))
@@ -177,6 +183,7 @@ module provider {
     noLateRun,
     archiveAfterStop,
     switchCancelRefused,
+    replaceInterrupts,
     hiddenStaysHidden,
     storeMatchesLog,
   }
@@ -227,6 +234,29 @@ module provider {
   // A turn goes on with a second run that Pi started while its interruption was under way.
   val w_secondRun = not(s.ses.turn != NoSlot and
     s.ses.bindings.exists(b => b._1 == s.ses.turn and b._2 != s.ses.bound))
+  // Stop aborts a turn that went on with a second run.
+  val w_secondRunAborted = not(s.ses.turn != NoSlot and
+    s.ses.bindings.exists(b => b._1 == s.ses.turn and b._2 != s.ses.bound) and
+    intrOf(s, s.ses.owner).stage == IAborting)
+  // Pi is retired for a turn that went on with a second run.
+  val w_secondRunRetired = not(s.pi.retired and s.ses.bindings.exists(a =>
+    s.ses.bindings.exists(b => a._1 == b._1 and a._2 != b._2)))
+  // A replacement went out after the run it replaced was stopped.
+  val w_replaceWaited = not(s.mgr.replacing == RepDone and hasTerm(s, TermCanceled, true))
+  val w_replaceRefused = not(s.mgr.replacing == RepRefused)
+  val w_replaceFailed = not(s.mgr.replacing == RepFailed)
+  // The run a refused replacement wanted to stop completed after all.
+  val w_refusedReplaceCompleted = not(all {
+    s.mgr.replacing == RepRefused,
+    s.ses.turn == NoSlot,
+    s.ses.terms.length() > 0,
+    s.ses.terms[s.ses.terms.length() - 1]._2 == TermCompleted,
+  })
+  // A child is listed after the provider hid it and removed it before it ever reported it.
+  val w_relistedAfterRemove = not(CHILDREN.exists(c => listed(s.subs, c) and
+    s.subs.log.indices().exists(i => s.subs.log[i] == SubHide(c) and
+      s.subs.log.indices().exists(j => j > i and s.subs.log[j] == SubRemove(c) and
+        s.subs.log.indices().forall(k => k > j or s.subs.log[k] != SubUpsert(c))))))
   val w_hiddenAfterRestart = not(s.subs.restarts > 0 and CHILDREN.exists(c =>
     s.subs.hidden.contains(c) and s.subs.held.contains(c)))
 }

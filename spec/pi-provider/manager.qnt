@@ -1,5 +1,5 @@
-// The agent manager around one Pi agent: sends, Stop (cancelAgentRun), archive
-// (archiveAgentCommand) and a provider switch (switchAgentProvider).
+// The agent manager around one Pi agent: sends, replacing sends (replaceAgentRun), Stop
+// (cancelAgentRun), archive (archiveAgentCommand) and a provider switch (switchAgentProvider).
 //
 // A cancel call waits for its interrupt to answer or the run to settle (15 s), then for the run
 // to settle (2 s). Only a settled run counts as stopped. Archive goes ahead only after its
@@ -54,6 +54,44 @@ module manager {
     sendRpc(s1, RpcPrompt(n))
   }
 
+  // ---------------------------------------------------------------- Replace
+  // A replacing send. Without a run it is a send. With one, it stops the run like Stop, but
+  // without the 15 s window: it waits until the run settled or its interrupt failed. Archive
+  // waits for it to finish, so the two never race for the session.
+  pure def replacingNow(s: S): bool = s.mgr.replacing == RepWaiting
+
+  pure def canReplace(s: S): bool = all {
+    s.pi.alive,
+    not(s.ses.closed),
+    s.ses.exit == ExitNone,
+    s.mgr.switching == SwNone,
+    not(archiving(s)),
+    s.mgr.arch != ArchDone,
+    not(replacingNow(s)),
+    s.mgr.nextTurn <= MAX_TURN,
+    s.mgr.active == NoSlot or not(needsInterrupt(s)) or s.ses.nextIntr <= MAX_INTR,
+  }
+
+  pure def withRep(s: S, r: Rep): S = s.with("mgr", s.mgr.with("replacing", r))
+
+  pure def doReplace(s: S): S =
+    if (s.mgr.active == NoSlot) withRep(doSend(s), RepDone)
+    else if (needsInterrupt(s)) {
+      val k = s.ses.nextIntr
+      withRep(doInterrupt(s).with("mgr", s.mgr.with("intr", k)), RepWaiting)
+    } else withRep(s, RepWaiting)
+
+  // The old run settled: the replacement goes out as a new turn, unless the process went with
+  // the run. A failed interrupt refuses the replacement.
+  pure def resolveReplace(s: S): S =
+    if (not(replacingNow(s))) s
+    else if (s.mgr.active == NoSlot)
+      if (s.pi.alive and s.ses.exit == ExitNone and not(s.ses.closed))
+        withRep(doSend(s), RepDone)
+      else withRep(s, RepFailed)
+    else if (intrOf(s, s.mgr.intr).stage == IFailed) withRep(s, RepRefused)
+    else s
+
   // ---------------------------------------------------------------- Cancel
   pure def canCancel(s: S): bool = all {
     s.mgr.arch != ArchDone,
@@ -97,6 +135,7 @@ module manager {
   // ---------------------------------------------------------------- Archive
   pure def canArchive(s: S): bool = all {
     s.mgr.arch == ArchNone or s.mgr.arch == ArchRefused,
+    not(replacingNow(s)),
     s.mgr.switching != SwDone,
     not(inFlight(s)) or canCancel(s),
   }
@@ -132,7 +171,7 @@ module manager {
   // ---------------------------------------------------------------- After every move
   // Waiting cancel calls answer as soon as their run settles or their interrupt fails. An
   // answered interrupt moves them to the settlement window. Archive then goes ahead or is
-  // refused.
+  // refused, and a waiting replacement is sent or refused.
   pure def resolveWaiter(s: S, x: Waiter): Waiter =
     if (x.result != ResPending) x
     else if (s.mgr.active == NoSlot) done(ResSettled)
@@ -141,8 +180,9 @@ module manager {
     else x
 
   pure def normalize(s: S): S = {
-    val s1 = s.with("mgr", s.mgr.with("waiters", s.mgr.waiters.keys().mapBy(w =>
+    val s0 = s.with("mgr", s.mgr.with("waiters", s.mgr.waiters.keys().mapBy(w =>
       resolveWaiter(s, s.mgr.waiters.get(w)))))
+    val s1 = resolveReplace(s0)
     match s1.mgr.arch {
       | ArchCancelling(w) => {
         val r = waiterOf(s1, w).result
