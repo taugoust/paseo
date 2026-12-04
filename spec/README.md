@@ -30,7 +30,18 @@ with a summary. Narrow it down:
 nix run .#spec -- pi-provider          # one model
 nix run .#spec -- --model              # model checks only
 nix run .#spec -- --diff               # differential tests only
+nix run .#spec -- --long               # many more and longer traces, with a fresh random seed
+nix run .#spec -- --sensitivity        # plant known bugs in the real code and count the caught ones
 ```
+
+`--long` prints its seed. Rerun a failure with `node spec/<model>/diff/run.mjs --seed <seed>`.
+
+`--sensitivity` measures the differential tests themselves. Each model lists realistic bugs in
+`diff/planted.json`. Each one is planted in a copy of the working tree and the differential tests
+run there. A bug counts as caught when they report an unexpected mismatch. A bug they miss fails
+the run unless its entry says why with `"missed"`, so every blind spot is written down. The copy
+links `node_modules` and points the workspace packages at itself, so the planted sources are the
+ones the adapters load. See `lib/sensitivity.mjs` for the format.
 
 `nix flake check` runs the same suites as separate checks, `spec-<model>` and `spec-<model>-diff`.
 The differential check builds the npm workspace first, inside the package build.
