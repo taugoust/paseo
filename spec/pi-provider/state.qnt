@@ -133,6 +133,14 @@ module state {
   //   SwDone      the agent runs on another provider
   type Switch = SwNone | SwReserved | SwDone
 
+  // A replacing send (replaceAgentRun): it stops the run, then sends its prompt as a new turn.
+  //   RepNone     no replacement
+  //   RepWaiting  waiting for the old run to settle or its interrupt to fail
+  //   RepDone     the old run settled and the replacement was sent as a new turn
+  //   RepRefused  the interrupt failed, so the replacement was refused
+  //   RepFailed   the old run ended with the process, so the new turn could not start
+  type Rep = RepNone | RepWaiting | RepDone | RepRefused | RepFailed
+
   type Manager = {
     active: Slot,
     // The interruption working on the current run, or 0.
@@ -143,6 +151,7 @@ module state {
     // The archive went ahead while a tracked run was still live.
     archLive: bool,
     switching: Switch,
+    replacing: Rep,
     nextTurn: int,
   }
 
@@ -198,6 +207,7 @@ module state {
       arch: ArchNone,
       archLive: false,
       switching: SwNone,
+      replacing: RepNone,
       nextTurn: 1,
     },
     subs: { log: List(), held: Set(), hidden: Set(), restarts: 0 },

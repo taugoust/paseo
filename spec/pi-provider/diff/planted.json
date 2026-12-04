@@ -61,7 +61,8 @@
     "find": "    if (run.settled) {\n      return { status: \"settled\" };",
     "replace": "    if (run.settled || request.status === \"acknowledged\") {\n      return { status: \"settled\" };",
     "adapters": ["turns", "archive"],
-    "why": "Stop reports a run stopped as soon as Pi acknowledged the interrupt, so archive closes a session whose run is still working."
+    "why": "Stop reports a run stopped as soon as Pi acknowledged the interrupt, so archive closes a session whose run is still working.",
+    "missed": "The answer differs only once the 2 s settlement window runs out, and the model never lets it (settleTimeout is never enabled): in the target Pi acknowledges an interrupt only after its turn settled. Only bug E reaches that window, and its traces stop comparing cancel calls."
   },
   {
     "id": "switch-cancel-not-refused",
@@ -104,6 +105,22 @@
     "why": "Archive goes ahead while the run is still working when Stop only reports it in progress, closing the session mid-run."
   },
   {
+    "id": "replace-after-refused-stop",
+    "file": "packages/server/src/server/agent/agent-manager.ts",
+    "find": "          if (result.status !== \"settled\" && result.status !== \"not_running\") {\n            throw new AgentRunCancellationError(agent.id, \"replace\", result);",
+    "replace": "          if (result.status === \"in_progress\") {\n            throw new AgentRunCancellationError(agent.id, \"replace\", result);",
+    "adapters": ["turns"],
+    "why": "A replacing message whose Stop Pi refused is sent anyway while the old run still works, and the user gets a busy error instead of the refusal."
+  },
+  {
+    "id": "replace-keeps-pending-flag",
+    "file": "packages/server/src/server/agent/agent-manager.ts",
+    "find": "        } catch (error) {\n          agent.pendingReplacement = false;\n          throw error;\n        }",
+    "replace": "        } catch (error) {\n          throw error;\n        }",
+    "adapters": ["turns"],
+    "why": "After a replacing message is refused, the agent keeps showing as running even once its run ended."
+  },
+  {
     "id": "remove-keeps-hide",
     "file": "packages/server/src/server/agent/provider-subagents/store.ts",
     "find": "      this.hidden.get(parentAgentId)?.delete(event.id);\n",
@@ -117,7 +134,8 @@
     "find": "      this.hidden.get(parentAgentId)?.delete(event.id);\n      if (!(await this.timeline.removeChild(scope))) return null;",
     "replace": "      if (!(await this.timeline.removeChild(scope))) return null;\n      this.hidden.get(parentAgentId)?.delete(event.id);",
     "adapters": ["subagents"],
-    "why": "Removing a hidden child that has no descriptor yet keeps the hide, so the child stays invisible when the provider reports it later."
+    "why": "Removing a hidden child that has no descriptor yet keeps the hide, so the child stays invisible when the provider reports it later.",
+    "missed": "removeChild returns true for a child without a descriptor too, so the moved line still runs; the order matters only for a retired child, and the model has no rewind that retires one."
   },
   {
     "id": "list-ignores-hide",
