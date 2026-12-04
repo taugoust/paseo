@@ -272,14 +272,14 @@ reason in the file:
 
 Each was confirmed in the code. None is filed yet.
 
-**A. Stop reuses a failed interrupt.** `cancelAgentRunNow` (`agent-manager.ts:5655`) keeps one
+**A. Stop reuses a failed interrupt.** (#44) `cancelAgentRunNow` (`agent-manager.ts:5655`) keeps one
 interrupt per run and reuses it whatever its status. Once an interrupt fails, every later Stop and
 archive for that run returns refused at once (`agent-manager.ts:5736`) and sends nothing to Pi.
 Interleaving: turn 1 runs, Stop, Pi answers `clear_queue` with an error, Stop again: no request,
 refused; archive: refused the same way. The run stops only by ending on its own. The model
 interrupts again.
 
-**B. A refused `clear_queue` keeps the interruption.** `interrupt()` rethrows the `clear_queue`
+**B. A refused `clear_queue` keeps the interruption.** (#45) `interrupt()` rethrows the `clear_queue`
 error (`providers/pi/agent.ts:1947`) without clearing `interruptingTurn`, and without the terminal
 handling the abort path has (`agent.ts:1972`). `completeTurn` (`agent.ts:3294`) then defers an
 error or abort of that turn to an abort answer that never comes. Interleaving: turn 1 runs, Stop,
@@ -292,7 +292,7 @@ A and B need an interrupt to fail. Pi 1.5.2 answers `clear_queue` at once and `a
 run settles, so this takes an error inside Pi's handlers, a transport failure that is not an
 exit, or E.
 
-**C. Hidden provider subagents come back after a daemon restart.** Hides live only in memory
+**C. Hidden provider subagents come back after a daemon restart.** (#46) Hides live only in memory
 (`provider-subagents/store.ts:89`), while the children's descriptors are durable in the timeline.
 After a restart, `listProviderSubagents` lists them again. History replay re-applies hides
 (`store.ts:176`), but a loaded agent replays only when its timeline is imported
@@ -301,12 +301,12 @@ After a restart, `listProviderSubagents` lists them again. History replay re-app
 mapper) or a managed subagent's row, the daemon restarts, the parent lists the child again. The
 model keeps hides durable.
 
-**D. Replay hides a child that a later remove re-listed.** `applyHistory` applies every hide but
+**D. Replay hides a child that a later remove re-listed.** (#46) `applyHistory` applies every hide but
 skips everything else for children the parent holds (`store.ts:176`). History hide, remove, upsert
 lists the child live, but after a restart the replay applies only the hide. Minor: Pi's mappers
 emit hides and upserts, not removes.
 
-**E. A second autonomous run takes the turn from Stop.** `agent_start` with no explicit turn
+**E. A second autonomous run takes the turn from Stop.** (#47) `agent_start` with no explicit turn
 advances `runAdmissionEpoch` (`agent.ts:2825`) even while an autonomous turn is still active, and
 keeps the old autonomous turn id. Interleaving: Pi runs by itself (turn A1), Stop sends
 `clear_queue`, the run fails (`agent_end` with an error, `agent_settled`), Pi starts another run
@@ -315,7 +315,7 @@ and a stop timeout fails instead of retiring Pi, which leads into A and B. The n
 A1 and its end settles it. The model lets the new run continue the turn and keeps Stop in charge,
 which is what the code already does for an explicit turn.
 
-**F. Stop and replace report a failed interrupt for a run that ended.** When a run fails during
+**F. Stop and replace report a failed interrupt for a run that ended.** (#49) When a run fails during
 Stop and Pi then refuses the `abort`, `interrupt()` ends the turn with `turn_failed` and rethrows
 (`providers/pi/agent.ts:1966-2000`). The manager marks the interrupt failed in the rejection
 handler (`agent-manager.ts:5678`), but the `turn_failed` reaches the run only through the
@@ -328,7 +328,7 @@ the model a settled run counts as stopped whatever happened to the interrupt. No
 open issue covers it (#44 is about reusing a failed interrupt, #45 about a refused
 `clear_queue`).
 
-**G. A refused abort fails the turn with an earlier run's error.** When a run of the turn fails
+**G. A refused abort fails the turn with an earlier run's error.** (#50) When a run of the turn fails
 during Stop, `completeTurn` keeps the error on the interruption and waits for the abort answer
 (`agent.ts:3288-3296`). If Pi then starts another run for the same turn, `agent_start`
 (`agent.ts:2823-2830`) neither clears that error nor advances the epoch, so the turn goes on with

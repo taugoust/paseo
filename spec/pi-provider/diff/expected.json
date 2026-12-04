@@ -2,42 +2,44 @@
   {
     "adapter": "turns",
     "rule": "requests-missing-after-cancel",
-    "bug": "A: Stop reuses a failed interrupt",
     "issue": "#44",
     "fields": ["requests", "interrupt", "cancel"]
   },
   {
     "adapter": "turns",
     "rule": "terminals-missing-after-piSettle",
-    "bug": "B: a refused clear_queue keeps the interruption",
     "issue": "#45",
     "fields": ["terminals", "turn", "in-flight"]
   },
   {
     "adapter": "turns",
     "rule": "requests-missing-after-piClear",
-    "bug": "E: a second autonomous run takes the turn from Stop",
     "issue": "#47",
     "fields": ["requests", "interrupt"]
   },
   {
     "adapter": "turns",
     "rule": "requests-missing-after-replace",
-    "bug": "A: Stop reuses a failed interrupt",
     "issue": "#44",
     "fields": ["requests", "interrupt", "replace"]
   },
   {
     "adapter": "turns",
     "rule": "terminals-missing-after-piRejectStop",
-    "bug": "B: a refused clear_queue keeps the interruption",
     "issue": "#45",
-    "fields": ["terminals", "turn", "in-flight", "cancel", "requests", "interrupt", "replace"]
+    "fields": [
+      "terminals",
+      "turn",
+      "in-flight",
+      "cancel",
+      "requests",
+      "interrupt",
+      "replace"
+    ]
   },
   {
     "adapter": "turns",
     "rule": "terminals-missing-after-stopTimeout",
-    "bug": "E: a second autonomous run takes the turn from Stop",
     "issue": "#47",
     "optional": true,
     "fields": [
@@ -56,27 +58,32 @@
   {
     "adapter": "turns",
     "rule": "cancel-settled-not-refused-after-piRejectStop",
-    "bug": "F: Stop and replace report a failed interrupt for a run that ended",
-    "fields": ["cancel"]
+    "fields": ["cancel"],
+    "issue": "#49"
   },
   {
     "adapter": "turns",
     "rule": "turn-after-piRejectStop",
-    "bug": "F: Stop and replace report a failed interrupt for a run that ended",
-    "optional": true
+    "optional": true,
+    "issue": "#49"
   },
   {
     "adapter": "turns",
     "rule": "terminals-missing-after-piAbort",
-    "bug": "E: a second autonomous run takes the turn from Stop",
     "issue": "#47",
     "optional": true,
-    "fields": ["terminals", "turn", "requests", "interrupt", "cancel", "replace"]
+    "fields": [
+      "terminals",
+      "turn",
+      "requests",
+      "interrupt",
+      "cancel",
+      "replace"
+    ]
   },
   {
     "adapter": "turns",
     "rule": "requests-missing-after-archive",
-    "bug": "A: Stop reuses a failed interrupt",
     "issue": "#44",
     "optional": true,
     "fields": ["requests", "interrupt", "archive"]
@@ -84,21 +91,18 @@
   {
     "adapter": "archive",
     "rule": "requests-missing-after-cancel",
-    "bug": "A: Stop reuses a failed interrupt",
     "issue": "#44",
     "fields": ["requests", "interrupt", "cancel"]
   },
   {
     "adapter": "archive",
     "rule": "requests-missing-after-piClear",
-    "bug": "E: a second autonomous run takes the turn from Stop",
     "issue": "#47",
     "fields": ["requests", "interrupt"]
   },
   {
     "adapter": "archive",
     "rule": "terminals-missing-after-stopTimeout",
-    "bug": "E: a second autonomous run takes the turn from Stop",
     "issue": "#47",
     "fields": [
       "terminals",
@@ -116,14 +120,12 @@
   {
     "adapter": "archive",
     "rule": "requests-missing-after-replace",
-    "bug": "A: Stop reuses a failed interrupt",
     "issue": "#44",
     "fields": ["requests", "interrupt", "replace"]
   },
   {
     "adapter": "archive",
     "rule": "requests-missing-after-archive",
-    "bug": "A: Stop reuses a failed interrupt",
     "issue": "#44",
     "optional": true,
     "fields": ["requests", "interrupt", "archive"]
@@ -131,15 +133,21 @@
   {
     "adapter": "archive",
     "rule": "terminals-missing-after-piRejectStop",
-    "bug": "B: a refused clear_queue keeps the interruption",
     "issue": "#45",
     "optional": true,
-    "fields": ["terminals", "turn", "requests", "interrupt", "replace", "in-flight", "cancel"]
+    "fields": [
+      "terminals",
+      "turn",
+      "requests",
+      "interrupt",
+      "replace",
+      "in-flight",
+      "cancel"
+    ]
   },
   {
     "adapter": "archive",
     "rule": "retired-after-stopTimeout",
-    "bug": "E: a second autonomous run takes the turn from Stop",
     "issue": "#47",
     "optional": true,
     "fields": ["retired", "in-flight", "cancel", "archive"]
@@ -147,21 +155,20 @@
   {
     "adapter": "archive",
     "rule": "cancel-settled-not-refused-after-piRejectStop",
-    "bug": "F: Stop and replace report a failed interrupt for a run that ended",
     "optional": true,
-    "fields": ["cancel", "archive"]
+    "fields": ["cancel", "archive"],
+    "issue": "#49"
   },
   {
     "adapter": "archive",
     "rule": "turn-after-piRejectStop",
-    "bug": "F: Stop and replace report a failed interrupt for a run that ended",
     "optional": true,
-    "fields": ["turn", "requests", "in-flight", "replace"]
+    "fields": ["turn", "requests", "in-flight", "replace"],
+    "issue": "#49"
   },
   {
     "adapter": "archive",
     "rule": "terminals-missing-after-piSettle",
-    "bug": "B: a refused clear_queue keeps the interruption",
     "issue": "#45",
     "optional": true,
     "fields": ["terminals", "turn", "in-flight"]
@@ -169,22 +176,27 @@
   {
     "adapter": "archive",
     "rule": "terminals-extra-after-piRejectStop",
-    "bug": "G: a refused abort fails the turn with an earlier run's error while a later run serves it",
     "optional": true,
-    "fields": ["terminals", "turn", "in-flight", "interrupt"]
+    "fields": ["terminals", "turn", "in-flight", "interrupt"],
+    "issue": "#50"
   },
   {
     "adapter": "archive",
     "rule": "terminals-missing-after-piAbort",
-    "bug": "E: a second autonomous run takes the turn from Stop",
     "issue": "#47",
     "optional": true,
-    "fields": ["terminals", "turn", "requests", "interrupt", "cancel", "replace"]
+    "fields": [
+      "terminals",
+      "turn",
+      "requests",
+      "interrupt",
+      "cancel",
+      "replace"
+    ]
   },
   {
     "adapter": "archive",
     "rule": "in-flight-after-piRejectStop",
-    "bug": "B: a refused clear_queue keeps the interruption",
     "issue": "#45",
     "optional": true,
     "fields": ["in-flight", "cancel", "archive"]
@@ -192,19 +204,16 @@
   {
     "adapter": "subagents",
     "rule": "listed-extra-after-restart",
-    "bug": "C: hides live only in memory",
     "issue": "#46"
   },
   {
     "adapter": "subagents",
     "rule": "listed-missing-after-replay",
-    "bug": "D: replay hides a child a later remove re-listed",
     "issue": "#46"
   },
   {
     "adapter": "subagents",
     "rule": "listed-extra-after-subEvent",
-    "bug": "C: hides live only in memory",
     "issue": "#46",
     "optional": true
   }
