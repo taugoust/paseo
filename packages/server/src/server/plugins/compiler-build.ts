@@ -394,13 +394,15 @@ export function createRuntimeBoundaryPlugin(
       // esbuild's native graph walk and validate its canonical edges after bundling instead.
       buildContext.onEnd((result) => {
         if (result.errors.length || !result.metafile) return null;
+        // Metafile paths are relative to esbuild's working directory, not the daemon's.
+        const workingDirectory = buildContext.initialOptions.absWorkingDir ?? process.cwd();
         for (const [file, input] of Object.entries(result.metafile.inputs)) {
-          const importer = loadedFiles.get(path.resolve(file));
+          const importer = loadedFiles.get(path.resolve(workingDirectory, file));
           if (!importer) continue;
           const owner = directoryTarget(importer, pluginDirectory) === "shared" ? "shared" : target;
           for (const dependency of input.imports) {
             if (dependency.external) continue;
-            const resolvedFile = loadedFiles.get(path.resolve(dependency.path));
+            const resolvedFile = loadedFiles.get(path.resolve(workingDirectory, dependency.path));
             if (!resolvedFile) continue;
             const error = resolvedBoundaryError(
               resolvedFile,
