@@ -83,8 +83,8 @@ export class ProviderSubagentStore {
   constructor(private readonly timeline: AgentTimeline) {}
 
   /**
-   * Children a provider hid. Hiding removes the child, and later events for it are ignored, so a
-   * replayed or late upsert cannot bring the row back. Cleared when the parent is deleted.
+   * Children a provider hid. A hidden child keeps its history but is not listed, and a later
+   * upsert does not list it again. Cleared when the parent is deleted.
    */
   private readonly hidden = new Map<string, Set<string>>();
 
@@ -116,12 +116,10 @@ export class ProviderSubagentStore {
 
     if (event.type === "hide") {
       this.hiddenChildren(parentAgentId).add(event.id);
-      await this.timeline.removeChild(scope);
       return { type: "remove", parentAgentId, subagentId: event.id };
     }
 
     if (event.type === "timeline") {
-      if (this.isHidden(parentAgentId, event.id)) return null;
       const commits = await this.timeline.recordChildEntries(scope, [
         { item: event.item, provider, timestamp: event.timestamp },
       ]);
@@ -137,9 +135,6 @@ export class ProviderSubagentStore {
       };
     }
 
-    if (this.isHidden(parentAgentId, event.id)) {
-      return { type: "remove", parentAgentId, subagentId: event.id };
-    }
     const subagent = await this.timeline.recordChild(scope, (previous) => {
       const timestamp = event.timestamp ?? new Date().toISOString();
       return {
@@ -157,7 +152,11 @@ export class ProviderSubagentStore {
         parentSubagentId: stickyField(event.parentSubagentId, previous?.parentSubagentId),
       };
     });
-    return subagent ? { type: "upsert", subagent } : null;
+    if (!subagent) return null;
+    if (this.isHidden(parentAgentId, event.id)) {
+      return { type: "remove", parentAgentId, subagentId: event.id };
+    }
+    return { type: "upsert", subagent };
   }
 
   /**
@@ -173,7 +172,8 @@ export class ProviderSubagentStore {
     );
     const updates: ProviderSubagentStoreEvent[] = [];
     for (const { provider, event } of events) {
-      if (held.has(event.id)) continue;
+      // Hides live only in memory, so a history read restores them even for held children.
+      if (held.has(event.id) && event.type !== "hide") continue;
       const update = await this.apply(parentAgentId, provider, event);
       if (update) updates.push(update);
     }
