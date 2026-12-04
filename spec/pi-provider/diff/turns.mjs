@@ -198,6 +198,14 @@ export async function setup() {
   return shared;
 }
 
+// The prompt Pi answered. When the answer also ends an archive, Pi stops in the same step and
+// every request goes away, so take the prompt whose turn ended then.
+function acceptedPrompt(before, after, prompts) {
+  if (prompts.length <= 1) return prompts[0];
+  const ended = after.ses.terms.slice(before.ses.terms.length).map(([slot]) => slotKey(slot));
+  return prompts.find((rpc) => ended.includes(`T${rpc.value}`)) ?? prompts[0];
+}
+
 class Replay {
   constructor(context) {
     this.context = context;
@@ -279,7 +287,12 @@ class Replay {
 
   async stop() {
     this.gate.resolve();
-    rmSync(this.dir, { recursive: true, force: true });
+    // The manager may still write an agent record while the directory goes away.
+    try {
+      rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch (error) {
+      console.warn(`could not remove ${this.dir}: ${error.code}`);
+    }
   }
 
   mismatch(rule, step, detail) {
@@ -453,7 +466,7 @@ class Replay {
     let disposition = "handled";
     if (started) disposition = "started";
     else if (queued) disposition = "queued";
-    answer(dropped("RpcPrompt")[0], { disposition });
+    answer(acceptedPrompt(before, after, dropped("RpcPrompt")), { disposition });
   }
 
   end({ before, after, child }) {

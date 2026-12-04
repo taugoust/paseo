@@ -229,7 +229,7 @@ A stale rule is only a warning there. Rerun a failure with `--long --seed <seed>
 | ----------------------------------------------- | -------------- | --- |
 | `requests-missing-after-cancel`                 | turns, archive | A   |
 | `requests-missing-after-replace`                | turns, archive | A   |
-| `requests-missing-after-archive`                | archive        | A   |
+| `requests-missing-after-archive`                | turns, archive | A   |
 | `terminals-missing-after-piSettle`              | turns, archive | B   |
 | `terminals-missing-after-piRejectStop`          | turns, archive | B   |
 | `in-flight-after-piRejectStop`                  | archive        | B   |

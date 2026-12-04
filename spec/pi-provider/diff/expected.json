@@ -74,6 +74,14 @@
     "fields": ["terminals", "turn", "requests", "interrupt", "cancel", "replace"]
   },
   {
+    "adapter": "turns",
+    "rule": "requests-missing-after-archive",
+    "bug": "A: Stop reuses a failed interrupt",
+    "issue": "#44",
+    "optional": true,
+    "fields": ["requests", "interrupt", "archive"]
+  },
+  {
     "adapter": "archive",
     "rule": "requests-missing-after-cancel",
     "bug": "A: Stop reuses a failed interrupt",
