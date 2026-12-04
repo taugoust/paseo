@@ -1910,6 +1910,20 @@ export class PiRpcAgentSession implements AgentSession {
     };
   }
 
+  private interruptionOwnsTurn(
+    interruption: typeof this.interruptingTurn,
+    epoch: number,
+    eventTurnId: string | undefined,
+  ): boolean {
+    return (
+      interruption !== null &&
+      this.interruptingTurn === interruption &&
+      this.runAdmissionEpoch === epoch &&
+      (this.activeTurnId !== null || this.activeTurnStarted) &&
+      this.currentTurnIdForEvent() === eventTurnId
+    );
+  }
+
   async interrupt(): Promise<void> {
     if (this.closed) {
       throw new Error("Pi session is closed");
@@ -1924,12 +1938,7 @@ export class PiRpcAgentSession implements AgentSession {
         : null;
     this.interruptingTurn = interruption;
     // Pi may be retired after a stop timeout only while this interruption still owns the turn.
-    const canRetire = () =>
-      interruption !== null &&
-      this.interruptingTurn === interruption &&
-      this.runAdmissionEpoch === epoch &&
-      (this.activeTurnId !== null || this.activeTurnStarted) &&
-      this.currentTurnIdForEvent() === eventTurnId;
+    const canRetire = () => this.interruptionOwnsTurn(interruption, epoch, eventTurnId);
     try {
       await this.runtimeSession.clearQueue(canRetire);
     } catch (error) {

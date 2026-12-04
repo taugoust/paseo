@@ -184,9 +184,7 @@ export class ProviderSubagentStore {
   async list(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
     return (await this.timeline.listChildren(parentAgentId))
       .flatMap((child) =>
-        !child.retired &&
-        child.descriptor &&
-        !this.isHidden(parentAgentId, child.subagentId)
+        !child.retired && child.descriptor && !this.isHidden(parentAgentId, child.subagentId)
           ? [child.descriptor]
           : [],
       )
