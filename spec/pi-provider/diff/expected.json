@@ -2,41 +2,49 @@
   {
     "adapter": "turns",
     "rule": "requests-missing-after-cancel",
-    "bug": "A: Stop reuses a failed interrupt"
+    "bug": "A: Stop reuses a failed interrupt",
+    "issue": "#44"
   },
   {
     "adapter": "turns",
     "rule": "terminals-missing-after-piSettle",
-    "bug": "B: a refused clear_queue keeps the interruption"
+    "bug": "B: a refused clear_queue keeps the interruption",
+    "issue": "#45"
   },
   {
     "adapter": "turns",
     "rule": "requests-missing-after-piClear",
-    "bug": "E: a second autonomous run takes the turn from Stop"
+    "bug": "E: a second autonomous run takes the turn from Stop",
+    "issue": "#47"
   },
   {
     "adapter": "archive",
     "rule": "requests-missing-after-cancel",
-    "bug": "A: Stop reuses a failed interrupt"
+    "bug": "A: Stop reuses a failed interrupt",
+    "issue": "#44"
   },
   {
     "adapter": "archive",
     "rule": "requests-missing-after-piClear",
-    "bug": "E: a second autonomous run takes the turn from Stop"
+    "bug": "E: a second autonomous run takes the turn from Stop",
+    "issue": "#47"
   },
   {
     "adapter": "archive",
     "rule": "terminals-missing-after-stopTimeout",
-    "bug": "E: a second autonomous run takes the turn from Stop"
+    "bug": "E: a second autonomous run takes the turn from Stop",
+    "issue": "#47"
   },
   {
     "adapter": "subagents",
     "rule": "listed-extra-after-restart",
-    "bug": "C: hides live only in memory"
+    "bug": "C: hides live only in memory",
+    "issue": "#46"
   },
   {
     "adapter": "subagents",
     "rule": "listed-missing-after-replay",
-    "bug": "D: replay hides a child a later remove re-listed"
+    "bug": "D: replay hides a child a later remove re-listed",
+    "issue": "#46"
   }
 ]
