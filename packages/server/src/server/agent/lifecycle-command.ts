@@ -7,7 +7,7 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
-import type { AgentProviderNotice } from "./agent-sdk-types.js";
+import type { AgentProvider, AgentProviderNotice } from "./agent-sdk-types.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
 
@@ -15,9 +15,7 @@ export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
-  clearAgentAttention(agentId: string): Promise<void>;
-  archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
-  archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord>;
+  archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
@@ -26,7 +24,11 @@ export interface LifecycleAgentManager {
     previousParentAgentId: string | null;
   }>;
   notifyAgentState(agentId: string): void;
-  setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null>;
+  setAgentMode(
+    agentId: string,
+    modeId: string,
+    options?: { expectedProvider?: AgentProvider },
+  ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
     updates: {
@@ -120,7 +122,6 @@ export interface ArchiveAgentResult {
 
 interface ArchivePlan {
   tmuxClosed: boolean;
-  liveAgent: ReturnType<AgentLifecycleCommandDependencies["agentManager"]["getAgent"]>;
 }
 
 async function retireTopologyGhost(
@@ -154,7 +155,7 @@ async function prepareArchive(
     ghostRetired ||
     (prior?.provider === "pi" &&
       (await topology?.closeAgent(agentId, prior.workspaceId ?? undefined, historyOnly)));
-  return { tmuxClosed: !!tmuxClosed, liveAgent };
+  return { tmuxClosed: !!tmuxClosed };
 }
 
 async function archivePlannedAgent(
@@ -162,21 +163,16 @@ async function archivePlannedAgent(
   agentId: string,
   plan: ArchivePlan,
 ): Promise<ArchiveAgentResult> {
-  let record: StoredAgentRecord | null;
   if (plan.tmuxClosed) {
     // Topology retires only the confirmed missing owner; other pane children remain untouched.
-    record = await dependencies.agentStorage.get(agentId);
-  } else if (plan.liveAgent) {
-    await dependencies.agentManager.clearAgentAttention(agentId).catch(() => undefined);
-    const archived = await dependencies.agentManager.archiveAgent(agentId);
-    if (plan.liveAgent.internal) return { agentId, archivedAt: archived.archivedAt, record: null };
-    record = await dependencies.agentStorage.get(agentId);
-  } else {
-    record = await archiveStoredAgent(dependencies, agentId);
+    const record = await dependencies.agentStorage.get(agentId);
+    if (!record) throw new Error(`Agent not found in storage after archive: ${agentId}`);
+    if (!record.archivedAt) throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
+    return { agentId, archivedAt: record.archivedAt, record };
   }
-  if (!record) throw new Error(`Agent not found in storage after archive: ${agentId}`);
-  if (!record.archivedAt) throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
-  return { agentId, archivedAt: record.archivedAt, record };
+  const { archivedAt } = await dependencies.agentManager.archiveAgentForClient(agentId);
+  const record = await dependencies.agentStorage.get(agentId);
+  return { agentId, archivedAt, record };
 }
 
 export async function archiveAgentCommand(
@@ -252,25 +248,13 @@ export async function setAgentModeCommand(
   input: {
     agentId: string;
     modeId: string;
+    expectedProvider?: AgentProvider;
   },
 ): Promise<{ modeId: string; notice: AgentProviderNotice | null }> {
-  const notice = await dependencies.agentManager.setAgentMode(input.agentId, input.modeId);
+  const notice = await dependencies.agentManager.setAgentMode(
+    input.agentId,
+    input.modeId,
+    input.expectedProvider ? { expectedProvider: input.expectedProvider } : undefined,
+  );
   return { modeId: input.modeId, notice };
-}
-
-async function archiveStoredAgent(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
-  agentId: string,
-): Promise<StoredAgentRecord> {
-  const existing = await dependencies.agentStorage.get(agentId);
-  if (!existing) {
-    throw new Error(`Agent not found: ${agentId}`);
-  }
-
-  if (existing.archivedAt) {
-    return existing;
-  }
-
-  const archivedAt = new Date().toISOString();
-  return dependencies.agentManager.archiveSnapshot(agentId, archivedAt);
 }

@@ -2,7 +2,11 @@ import { expect, test } from "vitest";
 import { WebSocket, type RawData } from "ws";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/index.js";
 import { WSOutboundMessageSchema, type WSOutboundMessage } from "./messages.js";
-import { MAX_PHYSICAL_SOCKET_BUFFERED_BYTES } from "./websocket/physical-socket.js";
+import {
+  APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
+  APPLICATION_SOCKET_LEASE_MS,
+  MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
+} from "./websocket/physical-socket.js";
 import type { AgentModelDefinition, FetchCatalogOptions } from "./agent/agent-sdk-types.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 
@@ -11,6 +15,10 @@ const LARGE_MODEL_LABEL = "x".repeat(LARGE_MODEL_LABEL_BYTES);
 const LARGE_MODEL_COUNT =
   Math.floor(MAX_PHYSICAL_SOCKET_BUFFERED_BYTES / LARGE_MODEL_LABEL_BYTES) + 2;
 const TEST_TIMEOUT_MS = 30_000;
+
+const MESSAGE_TIMEOUT_MS = 5_000;
+const LEASE_EXPIRY_TIMEOUT_MS =
+  APPLICATION_SOCKET_LEASE_MS + APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS + MESSAGE_TIMEOUT_MS;
 
 interface SocketClose {
   code: number;
@@ -142,6 +150,48 @@ test(
   TEST_TIMEOUT_MS,
 );
 
+test(
+  "the daemon expires the original socket without disrupting its replacement",
+  async () => {
+    const daemon = await createTestPaseoDaemon();
+    const clientId = "stale-physical-socket";
+    let original: WebSocket | undefined;
+    let replacement: WebSocket | undefined;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    try {
+      original = await connectSocket(daemon.port, clientId);
+      replacement = await connectSocket(daemon.port, clientId);
+      const activeSocket = replacement;
+      heartbeat = setInterval(() => {
+        if (activeSocket.readyState === WebSocket.OPEN) {
+          activeSocket.send(JSON.stringify({ type: "ping" }));
+        }
+      }, APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS);
+
+      expect(await waitForClose(original)).toEqual({ code: 1006, reason: "" });
+
+      const requestId = "replacement-still-active";
+      await sendAndWait(
+        replacement,
+        {
+          type: "session",
+          message: { type: "ping", requestId, clientSentAt: 1 },
+        },
+        (message) =>
+          message.type === "session" &&
+          message.message.type === "pong" &&
+          message.message.payload.requestId === requestId,
+      );
+    } finally {
+      clearInterval(heartbeat);
+      original?.terminate();
+      replacement?.terminate();
+      await daemon.close();
+    }
+  },
+  LEASE_EXPIRY_TIMEOUT_MS + 2 * MESSAGE_TIMEOUT_MS,
+);
+
 async function connectSocket(
   port: number,
   clientId: string,
@@ -189,7 +239,7 @@ function waitForClose(socket: WebSocket): Promise<SocketClose> {
     const timeout = setTimeout(() => {
       socket.off("close", onClose);
       reject(new Error("Timed out waiting for WebSocket to close"));
-    }, TEST_TIMEOUT_MS);
+    }, LEASE_EXPIRY_TIMEOUT_MS);
     const onClose = (code: number, reason: Buffer) => {
       clearTimeout(timeout);
       resolve({ code, reason: reason.toString() });
@@ -206,7 +256,7 @@ function waitForMessage(
     const timeout = setTimeout(() => {
       cleanup();
       reject(new Error("Timed out waiting for WebSocket message"));
-    }, TEST_TIMEOUT_MS);
+    }, MESSAGE_TIMEOUT_MS);
     const onMessage = (data: RawData) => {
       const parsed = WSOutboundMessageSchema.safeParse(JSON.parse(data.toString()));
       if (!parsed.success || !matches(parsed.data)) return;
