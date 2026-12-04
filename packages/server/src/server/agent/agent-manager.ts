@@ -5642,7 +5642,7 @@ export class AgentManager {
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
     if (!run) {
       return this.providerSwitchReservations.has(agentId)
-        ? { status: "refused" }
+        ? { status: "refused", error: new Error("The agent is switching providers.") }
         : { status: "not_running" };
     }
     if (cause === "stop") {
