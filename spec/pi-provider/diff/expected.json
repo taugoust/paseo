@@ -149,13 +149,6 @@
   },
   {
     "adapter": "archive",
-    "rule": "terminals-extra-after-piRejectStop",
-    "optional": true,
-    "fields": ["terminals", "turn", "in-flight", "interrupt"],
-    "issue": "#50"
-  },
-  {
-    "adapter": "archive",
     "rule": "terminals-missing-after-piAbort",
     "issue": "#47",
     "optional": true,

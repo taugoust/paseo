@@ -237,7 +237,6 @@ A stale rule is only a warning there. Rerun a failure with `--long --seed <seed>
 | `terminals-missing-after-stopTimeout`  | turns, archive | E   |
 | `retired-after-stopTimeout`            | archive        | E   |
 | `terminals-missing-after-piAbort`      | turns, archive | E   |
-| `terminals-extra-after-piRejectStop`   | archive        | G   |
 | `listed-extra-after-restart`           | subagents      | C   |
 | `listed-extra-after-subEvent`          | subagents      | C   |
 | `listed-missing-after-replay`          | subagents      | D   |
@@ -320,18 +319,11 @@ only after `cancelAgentRunNow` checked `run.settled`. Stop, archive and a replac
 refused for a run that had ended. `cancelAgentRunNow` now drains the session events before it
 reports a failed interrupt. `abortRefusedAfterFailedRunTest` walks the interleaving.
 
-**G. A refused abort fails the turn with an earlier run's error.** (#50) When a run of the turn fails
-during Stop, `completeTurn` keeps the error on the interruption and waits for the abort answer
-(`agent.ts:3288-3296`). If Pi then starts another run for the same turn, `agent_start`
-(`agent.ts:2823-2830`) neither clears that error nor advances the epoch, so the turn goes on with
-the new run. When Pi then refuses the `abort`, the abort error path (`agent.ts:1971-1995`) ends
-the turn with `turn_failed` and the old run's error, while the new run still works. Its
-`agent_end` and `agent_settled` then find no turn, and Paseo shows the agent idle while Pi runs.
-Interleaving: send, Pi starts a run for the prompt, Stop, `clear_queue` answered (abort sent), the
-run fails and settles, Pi starts another run, Pi refuses `abort`. In the model the new run
-continues the turn, so the failed interruption only gives the turn up. Seen only in `--long`
-(`terminals-extra-after-piRejectStop`). Not filed; no open issue covers it (#47 is the autonomous
-variant, where the epoch moves).
+**G. A refused abort failed the turn with an earlier run's error.** (#50, fixed) A run of the turn
+failed during Stop, Pi started another run for the same turn, then refused the `abort`. The abort
+error path ended the turn with the old run's error while the new run still worked. `agent_start`
+for an active turn now drops the error the interruption kept, so the failed interruption only
+gives the turn up.
 
 **Latent: a late `agent_settled` would end the next turn.** `handleTurnBoundaryEvent`
 (`agent.ts:2963`) ends whatever turn is active, and `settleInterruptedAdmission` (`agent.ts:2013`)
