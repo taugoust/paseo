@@ -57,18 +57,6 @@
   },
   {
     "adapter": "turns",
-    "rule": "cancel-settled-not-refused-after-piRejectStop",
-    "fields": ["cancel"],
-    "issue": "#49"
-  },
-  {
-    "adapter": "turns",
-    "rule": "turn-after-piRejectStop",
-    "optional": true,
-    "issue": "#49"
-  },
-  {
-    "adapter": "turns",
     "rule": "terminals-missing-after-piAbort",
     "issue": "#47",
     "optional": true,
@@ -151,20 +139,6 @@
     "issue": "#47",
     "optional": true,
     "fields": ["retired", "in-flight", "cancel", "archive"]
-  },
-  {
-    "adapter": "archive",
-    "rule": "cancel-settled-not-refused-after-piRejectStop",
-    "optional": true,
-    "fields": ["cancel", "archive"],
-    "issue": "#49"
-  },
-  {
-    "adapter": "archive",
-    "rule": "turn-after-piRejectStop",
-    "optional": true,
-    "fields": ["turn", "requests", "in-flight", "replace"],
-    "issue": "#49"
   },
   {
     "adapter": "archive",

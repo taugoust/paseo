@@ -5728,6 +5728,12 @@ export class AgentManager {
         });
     }
 
+    // A provider may end the run and then refuse the interrupt. Its terminal
+    // event is still in the session queue, so apply it before reporting failure.
+    if (!run.settled && request.status === "failed") {
+      await this.drainSessionEvents(agentId);
+    }
+
     // RPC acknowledgement is not settlement. Only the tracked run's real
     // terminal event/stream completion authorizes destructive follow-up work.
     if (run.settled) {
