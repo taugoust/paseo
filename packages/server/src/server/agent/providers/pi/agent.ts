@@ -2823,6 +2823,8 @@ export class PiRpcAgentSession implements AgentSession {
       case "agent_start":
         if (!this.activeTurnId) {
           this.runAdmissionEpoch += 1;
+        } else {
+          this.forgetInterruptedRunError();
         }
         this.activeTurnStarted = true;
         this.claimAutonomousTurnId();
@@ -3280,6 +3282,16 @@ export class PiRpcAgentSession implements AgentSession {
     });
     this.emitExtensionOutput(mapping, turnId);
     return true;
+  }
+
+  /**
+   * A new run continues the active turn. The error an earlier run left on the
+   * interruption no longer describes the turn, so a refused abort must not end it.
+   */
+  private forgetInterruptedRunError(): void {
+    if (this.interruptingTurn) {
+      this.interruptingTurn.error = null;
+    }
   }
 
   private completeTurn(turnId: string | undefined, messages: PiAgentMessage[]): void {

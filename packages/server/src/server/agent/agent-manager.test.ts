@@ -3950,6 +3950,37 @@ test("cancelAgentRun succeeds when the provider queues completion before rejecti
   }
 });
 
+test("cancelAgentRun succeeds when the provider fails the turn before rejecting the interrupt", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "interrupt-queued-failure",
+    agentId: "00000000-0000-4000-8000-000000000309",
+    turnId: "queued-failure-turn",
+    interrupt: async (session) => {
+      session.pushEvent({
+        type: "turn_failed",
+        provider: session.provider,
+        turnId: "queued-failure-turn",
+        error: "Provider disconnected",
+      });
+      throw new Error("Abort failed");
+    },
+  });
+
+  try {
+    await fixture.startForegroundRun();
+
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+      status: "settled",
+    });
+    expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
+      lifecycle: "error",
+      activeForegroundTurnId: null,
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test.each([
   { binding: "foreground", agentId: "00000000-0000-4000-8000-000000000307" },
   { binding: "autonomous", agentId: "00000000-0000-4000-8000-000000000308" },
