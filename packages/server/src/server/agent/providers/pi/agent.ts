@@ -92,7 +92,7 @@ import {
 import { PiCliRuntime } from "./cli-runtime.js";
 import {
   createPiExtensionHost,
-  piExtensionRuntimeBridge,
+  getPiExtensionRuntimeBridge,
   type PiExtensionEventOutput,
 } from "./extensions/index.js";
 import { NATIVE_SUBAGENTS_PREFIX } from "./extensions/pi-subagents/native-subagent-links.js";
@@ -832,7 +832,7 @@ function createPiPaseoExtensionFile({
 	    pi.registerMcpServer(name, config);
 	  }
 	  const submittedUserMessages = [];
-	  ${piExtensionRuntimeBridge}
+	  ${getPiExtensionRuntimeBridge()}
 
 	  function emitSubmittedUserEntries(ctx) {
 	    const entries = ctx.sessionManager.getEntries();
