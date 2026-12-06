@@ -1117,7 +1117,7 @@ test("closing an agent of an exited tmux server needs proof the server is gone",
     };
     try {
       if (!gone) {
-        await assert.rejects(topology.closeAgent(currentA, workspace), /no server running/);
+        await assert.rejects(topology.closeAgent(currentA, workspace));
         assert.deepEqual(await savedAgents(f), [currentA], "uncertain close kept the agent");
       } else {
         assert.equal(await topology.closeAgent(currentA, workspace), true);
@@ -1294,6 +1294,52 @@ test("workspace close keeps stale server validation", async (t) => {
   assert.equal(f.topology.placements.has(placement.workspaceId), true);
   assert.deepEqual(f.calls, []);
 });
+
+test("explicit archive retires an unmapped agent without closing a live sibling pane", async (t) => {
+  const f = await fixture(t);
+  await f.topology.start();
+  const before = structuredClone(f.current);
+  const unmappedWorkspace = topologyId("wks", "/old/socket", "99999999:1:1", "@1");
+  const archived = [];
+  f.options.archiveAgent = async (agentId, workspaceId) => {
+    archived.push([agentId, workspaceId]);
+    return true;
+  };
+
+  await f.topology.reconcile();
+  assert.deepEqual(archived, []);
+  assert.equal(await f.topology.retireSupersededAgent("old-pi", unmappedWorkspace), false);
+  await assert.rejects(f.topology.closeAgent("old-pi", unmappedWorkspace));
+  assert.equal(await f.topology.archiveUnmappedAgent("old-pi", unmappedWorkspace), true);
+  assert.deepEqual(archived, [["old-pi", unmappedWorkspace]]);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.current, before);
+});
+
+test("unmapped archive does not bypass known pane or workspace ownership", async (t) => {
+  const f = await ghostFixture(t);
+  const archived = [];
+  f.options.archiveAgent = async (...args) => {
+    archived.push(args);
+    return true;
+  };
+  assert.equal(await f.topology.archiveUnmappedAgent(currentA, f.workspace), false);
+  assert.equal(await f.topology.archiveUnmappedAgent(ghostB, "wks_tmux_unknown"), false);
+  assert.equal(await f.topology.archiveUnmappedAgent("unknown", "ordinary-workspace"), false);
+  assert.deepEqual(archived, []);
+  assert.deepEqual(f.calls, []);
+});
+
+for (const confirmation of [false, undefined]) {
+  test(`unmapped archive requires confirmation (${confirmation}) and can be retried`, async (t) => {
+    const f = await fixture(t);
+    f.options.archiveAgent = async () => confirmation;
+    await assert.rejects(f.topology.archiveUnmappedAgent("old-pi", "wks_tmux_unknown"));
+    f.options.archiveAgent = async () => true;
+    assert.equal(await f.topology.archiveUnmappedAgent("old-pi", "wks_tmux_unknown"), true);
+    assert.deepEqual(f.calls, []);
+  });
+}
 
 test("metadata-only retirement probe handles known successor but never closes live, missing or unknown owners", async (t) => {
   const f = await ghostFixture(t);

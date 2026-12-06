@@ -1444,6 +1444,41 @@ export class TmuxTopology {
     await this.applySnapshot(after);
     await this.persist();
   }
+  // Explicit archive may discard an unmapped record, but cannot infer a pane to close.
+  // A surviving workspace can still contain unrelated live panes.
+  // Keep this separate from closeAgent and automatic missing-pane reconciliation.
+  archiveUnmappedAgent(agentId: string, workspaceId?: string): Promise<boolean> {
+    return this.serial(async () => {
+      if (
+        !workspaceId?.startsWith("wks_tmux_") ||
+        this.retiredAgents.has(agentId) ||
+        [...this.paneAgents.values()].some((record) => record.agentId === agentId)
+      )
+        return false;
+      const placement = this.placements.get(workspaceId);
+      if (placement) {
+        let snapshot: Snapshot;
+        try {
+          snapshot = await (this.options.snapshot ?? readSnapshot)(placement.tmuxSocket);
+        } catch (error) {
+          if (isMissingTmuxServerError(error, placement.tmuxSocket)) return false;
+          throw error;
+        }
+        if (snapshot.panes.some((pane) => pane.agentId === agentId)) return false;
+      }
+      const archiveAgent = this.options.archiveAgent;
+      if (!archiveAgent) throw new Error("Tmux archive was not confirmed.");
+      const release = await claimAgentArchive(agentId, this.options.launchDirectory);
+      if (!release) throw new Error("Tmux archive was not confirmed.");
+      try {
+        if ((await archiveAgent(agentId, workspaceId)) !== true)
+          throw new Error("Tmux archive was not confirmed.");
+        return true;
+      } finally {
+        await release();
+      }
+    });
+  }
   // Non-destructive probe for lifecycle handlers BEFORE provider cancellation.
   // Unknown/missing/history/general stale placements are not ghost evidence.
   // Unlike closeAgent this method can never execute a pane command.

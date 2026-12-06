@@ -189,8 +189,14 @@ describe("agent lifecycle commands", () => {
     expect(storage.upserts).toEqual([]);
   });
 
-  test.each(["replacement server", "missing server"] as const)(
-    "archives a Pi agent with stale placement after a %s",
+  const archiveTopologyStates = [
+    "replacement server",
+    "missing server",
+    "unmapped workspace",
+    "missing pane",
+  ] as const;
+  test.each(archiveTopologyStates)(
+    "archives a Pi agent without touching unrelated panes with %s",
     async (serverState) => {
       const storage = new FakeLifecycleAgentStorage();
       const manager = new FakeLifecycleAgentManager(storage);
@@ -237,7 +243,13 @@ describe("agent lifecycle commands", () => {
       const original: Snapshot = {
         ...replacement,
         serverId,
-        panes: [{ ...replacement.panes[0]!, agent: true, agentId: "agent-1" }],
+        panes: [
+          {
+            ...replacement.panes[0]!,
+            agent: true,
+            agentId: serverState === "missing pane" ? "sibling" : "agent-1",
+          },
+        ],
       };
       let currentSnapshot: Snapshot | Error = original;
       const snapshot = async () => {
@@ -250,16 +262,19 @@ describe("agent lifecycle commands", () => {
           path.join(home, "tmux-topology.json"),
           JSON.stringify({
             version: 1,
-            placements: [
-              {
-                tmuxSocket: socket,
-                tmuxServerId: serverId,
-                tmuxSessionId: "$1",
-                tmuxWindowId: "@1",
-                projectId,
-                workspaceId,
-              },
-            ],
+            placements:
+              serverState === "unmapped workspace"
+                ? []
+                : [
+                    {
+                      tmuxSocket: socket,
+                      tmuxServerId: serverId,
+                      tmuxSessionId: "$1",
+                      tmuxWindowId: "@1",
+                      projectId,
+                      workspaceId,
+                    },
+                  ],
             terminals: [],
             agents: [],
             retiredAgents: [],
@@ -292,18 +307,37 @@ describe("agent lifecycle commands", () => {
         } as unknown as ConstructorParameters<typeof TmuxTopology>[0]);
         await topology.start();
         topology.stop();
-        currentSnapshot =
-          serverState === "replacement server"
-            ? replacement
-            : Object.assign(new Error("No such file or directory"), {
-                code: "ENOENT",
-                path: socket,
-              });
+        currentSnapshot = replacement;
+        if (serverState === "missing server") {
+          currentSnapshot = Object.assign(new Error("No such file or directory"), {
+            code: "ENOENT",
+            path: socket,
+          });
+        } else if (serverState === "missing pane") {
+          currentSnapshot = original;
+        }
         storage.records.set("agent-1", {
           ...storedAgent("agent-1"),
           provider: "pi",
           workspaceId,
         });
+
+        const sibling = {
+          ...storedAgent("sibling"),
+          provider: "pi" as const,
+          workspaceId,
+          labels: { [PARENT_AGENT_ID_LABEL]: "agent-1" },
+        };
+        storage.records.set("sibling", sibling);
+        if (serverState === "unmapped workspace" || serverState === "missing pane") {
+          manager.liveAgents.set("agent-1", managedAgent("agent-1", "running"));
+          manager.inFlightAgentIds.add("agent-1");
+          replacement.panes[0] = {
+            ...replacement.panes[0]!,
+            agent: true,
+            agentId: "sibling",
+          };
+        }
 
         const result = await archiveAgentCommand(
           { agentManager: manager, agentStorage: storage, logger, topology },
@@ -312,13 +346,24 @@ describe("agent lifecycle commands", () => {
 
         expect(result.record?.archivedAt).toEqual(expect.any(String));
         expect(storage.records.get("agent-1")?.archivedAt).toBe(result.archivedAt);
-        expect(topology.placements.has(workspaceId)).toBe(false);
-        expect(archiveWorkspace).toHaveBeenCalledWith(workspaceId, expect.any(String));
+        expect(topology.placements.has(workspaceId)).toBe(serverState === "missing pane");
+        expect(archiveWorkspace.mock.calls).toEqual(
+          serverState === "unmapped workspace" || serverState === "missing pane"
+            ? []
+            : [[workspaceId, expect.any(String)]],
+        );
         expect(archiveMissingAgent).toHaveBeenCalledWith("agent-1", workspaceId);
         expect(run).not.toHaveBeenCalled();
+        expect(manager.cancelledAgentIds).toEqual([]);
+        expect(manager.archivedAgentIds).toEqual([]);
+        expect(storage.records.get("sibling")).toEqual(sibling);
         const saved = JSON.parse(await readFile(path.join(home, "tmux-topology.json"), "utf8"));
-        expect(saved.placements).toEqual([]);
-        expect(saved.agents).toEqual([]);
+        expect(
+          saved.placements.map((placement: { workspaceId: string }) => placement.workspaceId),
+        ).toEqual(serverState === "missing pane" ? [workspaceId] : []);
+        expect(
+          saved.agents.map(([, agent]: [string, { agentId: string }]) => agent.agentId),
+        ).toEqual(serverState === "missing pane" ? ["sibling"] : []);
         if (serverState === "replacement server") {
           expect(replacement.panes).toHaveLength(1);
           expect(replacement.panes[0]?.id).toBe("%1");
