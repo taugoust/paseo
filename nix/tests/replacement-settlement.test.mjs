@@ -33,7 +33,16 @@ function fixture(provider, interruption = Promise.resolve()) {
       },
     },
   };
-  const manager = Object.create(AgentManager.prototype);
+  const logger = {
+    child() {
+      return this;
+    },
+    error: (...args) => errors.push(args),
+  };
+  const manager = new AgentManager({
+    logger,
+    rescueTimeouts: { interruptSessionMs: 2000 },
+  });
   const settle = () => {
     run.settled = true;
     current = null;
@@ -48,12 +57,6 @@ function fixture(provider, interruption = Promise.resolve()) {
       getPendingRun: () => null,
       trackAutonomousRun: () => assert.fail("unexpected new autonomous run"),
     },
-    runInterrupts: new WeakMap(),
-    pendingCancellations: new Map(),
-    stopListeners: new Set(),
-    foregroundMutationTails: new Map(),
-    replacementMutationTails: new Map(),
-    rescueTimeouts: { interruptSessionMs: 2000 },
     waitWithTimeout: async ({ operation, timeoutMs }) => {
       assert.equal(timeoutMs, 2000);
       deadlines++;
@@ -72,7 +75,6 @@ function fixture(provider, interruption = Promise.resolve()) {
       forced++;
       settle();
     },
-    logger: { error: (...args) => errors.push(args) },
   });
   return {
     manager,
