@@ -7421,7 +7421,13 @@ export class AgentManager {
       agent.lifecycle !== "idle" &&
       !agent.pendingReplacement
     ) {
-      (agent as ActiveManagedAgent).lifecycle = agent.historySaveError ? "error" : "idle";
+      const completedStatus = agent.historySaveError ? "error" : "idle";
+      (agent as ActiveManagedAgent).lifecycle = completedStatus;
+      if (event.silent === true && completedStatus === "idle") {
+        // Consume this finish edge before an async runtime refresh can publish idle.
+        // Keep any older unread attention intact.
+        this.previousStatuses.set(agent.id, "idle");
+      }
     }
     void this.refreshRuntimeInfo(agent);
   }

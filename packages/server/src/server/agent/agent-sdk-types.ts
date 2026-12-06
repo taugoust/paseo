@@ -448,6 +448,8 @@ export type AgentStreamEvent =
   | {
       type: "turn_completed";
       provider: AgentProvider;
+      /** Autonomous housekeeping settled without a user-facing answer. */
+      silent?: boolean;
       usage?: AgentUsage;
       turnId?: string;
       /** Shown on the completed turn's footer. */

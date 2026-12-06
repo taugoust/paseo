@@ -2045,6 +2045,72 @@ describe("PiRpcAgentSession", () => {
     await session.close();
   });
 
+  test.each(["legacy", "settled"] as const)(
+    "preserves silent completion through the %s boundary without leaking it to the next run",
+    async (boundary) => {
+      const { pi, events } = await createSession();
+      const fakeSession = pi.latestSession();
+      fakeSession.emit({ type: "agent_start" });
+      fakeSession.emit({ type: "turn_start" });
+      fakeSession.emit({
+        type: "agent_end",
+        messages: [{ role: "assistant", stopReason: "stop", content: [] }],
+        silent: true,
+        ...(boundary === "settled" ? { willRetry: false } : {}),
+      });
+      if (boundary === "settled") {
+        expect(events.turnCompletedEvents()).toEqual([]);
+        fakeSession.settleTurn();
+      }
+      expect(events.turnCompletedEvents()).toEqual([
+        expect.objectContaining({ type: "turn_completed", silent: true }),
+      ]);
+
+      fakeSession.emit({ type: "agent_start" });
+      fakeSession.emit({ type: "turn_start" });
+      fakeSession.finishTurn({ role: "assistant", stopReason: "stop", content: [] });
+      expect(events.turnCompletedEvents()).toHaveLength(2);
+      expect(events.turnCompletedEvents()[1]).not.toHaveProperty("silent");
+    },
+  );
+
+  test.each(["error", "aborted"] as const)(
+    "does not carry silent completion onto a %s terminal",
+    async (stopReason) => {
+      const { pi, events } = await createSession();
+      const fakeSession = pi.latestSession();
+      fakeSession.emit({ type: "agent_start" });
+      fakeSession.emit({ type: "turn_start" });
+      fakeSession.emit({
+        type: "agent_end",
+        messages: [
+          {
+            role: "assistant",
+            stopReason,
+            content: [],
+            ...(stopReason === "error" ? { errorMessage: "Run failed" } : {}),
+          },
+        ],
+        silent: true,
+        willRetry: false,
+      });
+      fakeSession.settleTurn();
+      const terminal =
+        stopReason === "error"
+          ? await events.nextTurnFailure()
+          : await events.nextTurnCancellation();
+      expect(terminal).not.toHaveProperty("silent");
+      expect(events.turnCompletedEvents()).toEqual([]);
+      expect(events.turnLifecycleEvents()).toEqual([
+        { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+        {
+          type: stopReason === "error" ? "turn_failed" : "turn_canceled",
+          turnId: AUTONOMOUS_TURN_ID,
+        },
+      ]);
+    },
+  );
+
   test("settles an autonomous turn triggered by a Pi extension custom message", async () => {
     const { pi, events } = await createSession();
     const fakeSession = pi.latestSession();

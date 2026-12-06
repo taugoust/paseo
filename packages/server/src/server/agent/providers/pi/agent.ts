@@ -1298,6 +1298,8 @@ function createRuntime(
   });
 }
 
+type PiAgentEndEvent = Extract<PiAgentSessionEvent, { type: "agent_end" }>;
+
 export class PiRpcAgentSession implements AgentSession {
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
@@ -1325,7 +1327,7 @@ export class PiRpcAgentSession implements AgentSession {
   // A run Pi starts by itself (extension message, process exit notice, answered ask) has no
   // Paseo turn. This id names it, so the manager can steer it like a Paseo turn.
   private autonomousTurnId: string | null = null;
-  private pendingSettledMessages: PiAgentMessage[] | null = null;
+  private pendingSettledEnd: PiAgentEndEvent | null = null;
   private activeNoTurnPromptText: string | null = null;
   private readonly pendingNoTurnOutputs: Array<{ turnId: string; message: string }> = [];
   private activePromptRequestId: string | null = null;
@@ -1552,7 +1554,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.activeTurnStarted = false;
     this.activeTurnStartedEmitted = false;
     this.autonomousTurnId = null;
-    this.pendingSettledMessages = null;
+    this.pendingSettledEnd = null;
     this.activePromptRequestId = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
@@ -1617,7 +1619,7 @@ export class PiRpcAgentSession implements AgentSession {
         this.activeTurnStarted = false;
         this.activeTurnStartedEmitted = false;
         this.autonomousTurnId = null;
-        this.pendingSettledMessages = null;
+        this.pendingSettledEnd = null;
         this.activeAssistantMessageId = null;
         this.pendingSteerSubmissions.length = 0;
         this.clearNoTurnBuffers();
@@ -1985,7 +1987,7 @@ export class PiRpcAgentSession implements AgentSession {
         this.activeTurnStarted = false;
         this.activeTurnStartedEmitted = false;
         this.autonomousTurnId = null;
-        this.pendingSettledMessages = null;
+        this.pendingSettledEnd = null;
         this.activeAssistantMessageId = null;
         this.pendingSteerSubmissions.length = 0;
         this.clearNoTurnBuffers();
@@ -2031,7 +2033,7 @@ export class PiRpcAgentSession implements AgentSession {
       this.activeTurnStarted = false;
       this.activeTurnStartedEmitted = false;
       this.autonomousTurnId = null;
-      this.pendingSettledMessages = null;
+      this.pendingSettledEnd = null;
       this.activeAssistantMessageId = null;
       this.pendingSteerSubmissions.length = 0;
       this.clearNoTurnBuffers();
@@ -2793,7 +2795,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.activeTurnStarted = false;
     this.activeTurnStartedEmitted = false;
     this.autonomousTurnId = null;
-    this.pendingSettledMessages = null;
+    this.pendingSettledEnd = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
     this.emit(
@@ -2976,13 +2978,13 @@ export class PiRpcAgentSession implements AgentSession {
       // COMPAT(piAgentSettled): added in v0.5.0, remove after 2027-02-21 once the Pi
       // floor emits agent_settled and willRetry.
       if (event.willRetry === undefined) {
-        this.completeTurn(turnId, event.messages ?? []);
+        this.completeTurn(turnId, event.messages ?? [], event);
         return;
       }
-      this.pendingSettledMessages = event.messages ?? [];
+      this.pendingSettledEnd = event;
       return;
     }
-    this.completeTurn(turnId, this.pendingSettledMessages ?? []);
+    this.completeTurn(turnId, this.pendingSettledEnd?.messages ?? [], this.pendingSettledEnd ?? {});
   }
 
   private handleToolExecutionEnd(
@@ -3294,7 +3296,11 @@ export class PiRpcAgentSession implements AgentSession {
     }
   }
 
-  private completeTurn(turnId: string | undefined, messages: PiAgentMessage[]): void {
+  private completeTurn(
+    turnId: string | undefined,
+    messages: PiAgentMessage[],
+    completion: Pick<PiAgentEndEvent, "silent"> = {},
+  ): void {
     this.flushActiveAssistantContent(turnId);
     this.activeAssistantMessageId = null;
     const errorMessage = latestPiErrorMessage(messages);
@@ -3313,7 +3319,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.activeTurnStarted = false;
     this.activeTurnStartedEmitted = false;
     this.autonomousTurnId = null;
-    this.pendingSettledMessages = null;
+    this.pendingSettledEnd = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
     const measured = this.turnMeter.finish(Date.now());
@@ -3345,6 +3351,7 @@ export class PiRpcAgentSession implements AgentSession {
       type: "turn_completed",
       provider: this.provider,
       turnId,
+      ...(completion.silent === true ? { silent: true } : {}),
       metrics: measuredTurnMetrics(measured),
     });
     void this.refreshAfterTurn(finalUsage);
