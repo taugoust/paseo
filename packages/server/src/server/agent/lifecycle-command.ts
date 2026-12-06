@@ -128,9 +128,12 @@ async function retireTopologyGhost(
   topology: NonNullable<ReturnType<typeof getTmuxTopology>>,
   prior: StoredAgentRecord | null,
   agentId: string,
+  historyOnly: boolean,
 ): Promise<boolean> {
   if (prior?.provider !== "pi") return false;
-  return (await topology.retireSupersededAgent(agentId, prior.workspaceId ?? undefined)) === true;
+  const workspaceId = prior.workspaceId ?? undefined;
+  if (!historyOnly && (await topology.archiveUnmappedAgent(agentId, workspaceId))) return true;
+  return (await topology.retireSupersededAgent(agentId, workspaceId)) === true;
 }
 
 async function prepareArchive(
@@ -144,7 +147,9 @@ async function prepareArchive(
     typeof historyId === "string" &&
     historyId.length > 0 &&
     prior?.persistence?.nativeHandle === `independent:${historyId}:${agentId}`;
-  const ghostRetired = topology ? await retireTopologyGhost(topology, prior, agentId) : false;
+  const ghostRetired = topology
+    ? await retireTopologyGhost(topology, prior, agentId, historyOnly)
+    : false;
   const liveAgent = dependencies.agentManager.getAgent(agentId);
   if (liveAgent && !ghostRetired) {
     const { cancellation } = await requestAgentRunCancellation(dependencies, agentId);
