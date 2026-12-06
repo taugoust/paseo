@@ -27,15 +27,7 @@
     "adapter": "turns",
     "rule": "terminals-missing-after-piRejectStop",
     "issue": "#45",
-    "fields": [
-      "terminals",
-      "turn",
-      "in-flight",
-      "cancel",
-      "requests",
-      "interrupt",
-      "replace"
-    ]
+    "fields": ["terminals", "turn", "in-flight", "cancel", "requests", "interrupt", "replace"]
   },
   {
     "adapter": "turns",
@@ -60,14 +52,7 @@
     "rule": "terminals-missing-after-piAbort",
     "issue": "#47",
     "optional": true,
-    "fields": [
-      "terminals",
-      "turn",
-      "requests",
-      "interrupt",
-      "cancel",
-      "replace"
-    ]
+    "fields": ["terminals", "turn", "requests", "interrupt", "cancel", "replace"]
   },
   {
     "adapter": "turns",
@@ -123,15 +108,7 @@
     "rule": "terminals-missing-after-piRejectStop",
     "issue": "#45",
     "optional": true,
-    "fields": [
-      "terminals",
-      "turn",
-      "requests",
-      "interrupt",
-      "replace",
-      "in-flight",
-      "cancel"
-    ]
+    "fields": ["terminals", "turn", "requests", "interrupt", "replace", "in-flight", "cancel"]
   },
   {
     "adapter": "archive",
@@ -152,14 +129,7 @@
     "rule": "terminals-missing-after-piAbort",
     "issue": "#47",
     "optional": true,
-    "fields": [
-      "terminals",
-      "turn",
-      "requests",
-      "interrupt",
-      "cancel",
-      "replace"
-    ]
+    "fields": ["terminals", "turn", "requests", "interrupt", "cancel", "replace"]
   },
   {
     "adapter": "archive",
@@ -167,16 +137,6 @@
     "issue": "#45",
     "optional": true,
     "fields": ["in-flight", "cancel", "archive"]
-  },
-  {
-    "adapter": "subagents",
-    "rule": "listed-extra-after-restart",
-    "issue": "#46"
-  },
-  {
-    "adapter": "subagents",
-    "rule": "listed-missing-after-replay",
-    "issue": "#46"
   },
   {
     "adapter": "subagents",

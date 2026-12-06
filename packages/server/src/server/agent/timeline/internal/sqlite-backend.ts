@@ -135,12 +135,17 @@ ALTER TABLE timeline_scopes ADD COLUMN provider_switch TEXT;
 ALTER TABLE timeline_scopes ADD COLUMN active_segment_start_seq INTEGER NOT NULL DEFAULT 0;
 `;
 
+const SCHEMA_V3 = `
+ALTER TABLE timeline_scopes ADD COLUMN child_hidden INTEGER NOT NULL DEFAULT 0;
+`;
+
 /** The timeline store's schema in the daemon database. */
 export const timelineSchema: SchemaModule = {
   name: "timeline",
   migrations: [
     { up: (sql) => sql.exec(SCHEMA_V1) },
     { breaking: true, up: (sql) => sql.exec(SCHEMA_V2) },
+    { up: (sql) => sql.exec(SCHEMA_V3) },
   ],
 };
 
@@ -157,6 +162,7 @@ interface ScopeRecord {
   active_segment_start_seq: number;
   descriptor: string | null;
   child_retired: number;
+  child_hidden: number;
 }
 
 interface RowRecord {
@@ -186,7 +192,7 @@ interface RetirementRecord {
 
 const SCOPE_COLUMNS =
   "id, epoch, next_seq, min_seq, active_count, active_max_seq_end, retirement_count, rewind, " +
-  "provider_switch, active_segment_start_seq, descriptor, child_retired";
+  "provider_switch, active_segment_start_seq, descriptor, child_retired, child_hidden";
 const SHAPE_COLUMNS = "seq_start, turn_id, turn_trigger, item_type";
 const ACTIVE = "scope_id = ? AND retired_by IS NULL";
 
@@ -414,6 +420,17 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
+  setChildHidden(scope: TimelineScope, hidden: boolean): void {
+    this.database.write((sql) => {
+      const record = findScope(sql, scope) ?? createScope(sql, scope, {});
+      sql.run(
+        "UPDATE timeline_scopes SET child_hidden = ? WHERE id = ?",
+        Number(hidden),
+        record.id,
+      );
+    });
+  }
+
   attachProviderMessageId(
     scope: TimelineScope,
     clientMessageId: string,
@@ -558,6 +575,7 @@ function toChild(subagentId: string, record: ScopeRecord): TimelineChild {
       ? (JSON.parse(record.descriptor) as ProviderSubagentDescriptor)
       : null,
     retired: record.child_retired === 1,
+    hidden: record.child_hidden === 1,
   };
 }
 
@@ -619,6 +637,7 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
     active_segment_start_seq: activeSegmentStartSeq,
     descriptor: null,
     child_retired: 0,
+    child_hidden: 0,
   };
   record.id = sql.get<{ id: number }>(
     "INSERT INTO timeline_scopes (agent_id, subagent_id, epoch, next_seq, min_seq, " +

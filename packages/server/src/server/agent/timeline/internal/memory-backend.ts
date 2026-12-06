@@ -38,6 +38,7 @@ interface MemoryTimelineState {
   /** Child scopes only. */
   descriptor: ProviderSubagentDescriptor | null;
   childRetired: boolean;
+  childHidden: boolean;
 }
 
 function scopeKey(scope: TimelineScope): string {
@@ -79,6 +80,7 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
       providerSwitch: null,
       descriptor: null,
       childRetired: false,
+      childHidden: false,
     };
     this.states.set(scopeKey(scope), state);
     return this.describe(state);
@@ -102,6 +104,7 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
         subagentId: key.slice(prefix.length),
         descriptor: state.descriptor ? { ...state.descriptor } : null,
         retired: state.childRetired,
+        hidden: state.childHidden,
       });
     }
     return children;
@@ -114,12 +117,18 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
       subagentId: scope.subagentId,
       descriptor: state.descriptor ? { ...state.descriptor } : null,
       retired: state.childRetired,
+      hidden: state.childHidden,
     };
   }
 
   setChild(scope: TimelineScope, descriptor: ProviderSubagentDescriptor): void {
     if (!this.states.has(scopeKey(scope))) this.create(scope, {});
     this.requireState(scope).descriptor = { ...descriptor };
+  }
+
+  setChildHidden(scope: TimelineScope, hidden: boolean): void {
+    if (!this.states.has(scopeKey(scope))) this.create(scope, {});
+    this.requireState(scope).childHidden = hidden;
   }
 
   head(scope: TimelineScope): TimelineHead | null {

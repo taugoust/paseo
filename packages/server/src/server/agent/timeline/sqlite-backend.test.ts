@@ -255,6 +255,7 @@ describe("SQLite timeline durability", () => {
     const child: TimelineScope = { agentId: "agent", subagentId: "child" };
     await timeline.recordChild(child, () => descriptor("child", "spawn"));
     await timeline.recordChildEntries(child, [entry({ type: "assistant_message", text: "kid" })]);
+    await timeline.setChildHidden(child, true);
     const intent = await timeline.beginRewind(scope, "m1");
     await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
     const rowsBefore = await timeline.readRows(scope);
@@ -278,7 +279,12 @@ describe("SQLite timeline durability", () => {
     const lastTurn = await timeline.fetch(scope, { direction: "tail", limit: 1, wholeTurns: true });
     expect(lastTurn.rows.map((row) => row.turnId)).toEqual(["t2", "t2"]);
     expect(await timeline.listChildren("agent")).toEqual([
-      { subagentId: "child", descriptor: descriptor("child", "spawn"), retired: false },
+      {
+        subagentId: "child",
+        descriptor: descriptor("child", "spawn"),
+        retired: false,
+        hidden: true,
+      },
     ]);
     expect((await timeline.readRows(child)).map((row) => row.item)).toEqual([
       { type: "assistant_message", text: "kid" },

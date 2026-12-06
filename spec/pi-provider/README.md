@@ -237,9 +237,7 @@ A stale rule is only a warning there. Rerun a failure with `--long --seed <seed>
 | `terminals-missing-after-stopTimeout`  | turns, archive | E   |
 | `retired-after-stopTimeout`            | archive        | E   |
 | `terminals-missing-after-piAbort`      | turns, archive | E   |
-| `listed-extra-after-restart`           | subagents      | C   |
 | `listed-extra-after-subEvent`          | subagents      | C   |
-| `listed-missing-after-replay`          | subagents      | D   |
 
 ```sh
 npm ci && npm run build:server-deps    # once

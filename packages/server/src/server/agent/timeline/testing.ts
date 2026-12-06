@@ -140,6 +140,9 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   setChild(scope: TimelineScope, descriptor: ProviderSubagentDescriptor): Promise<void> {
     return this.defer(() => this.inner.setChild(scope, descriptor));
   }
+  setChildHidden(scope: TimelineScope, hidden: boolean): Promise<void> {
+    return this.defer(() => this.inner.setChildHidden(scope, hidden));
+  }
   retire(
     scope: TimelineScope,
     input: { retireFromSeq: number; selectChildren: RetiredChildSelector },
