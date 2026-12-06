@@ -1538,6 +1538,34 @@ export default function contribute(plugin: unknown) {
     }
   }, 20_000);
 
+  it("waits for startup before reporting plugin status", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const store = createStore(home, {
+      slow: { source: "directory", path: "/plugins/slow", enabled: true },
+    });
+    const paused = createPausedRuntime();
+    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      runtime: paused.runtime,
+    });
+
+    const startup = service.start();
+    await paused.started;
+    let listSettled = false;
+    const listing = service.listPlugins().then((plugins) => {
+      listSettled = true;
+      return plugins;
+    });
+    await Promise.resolve();
+    const settledBeforeRelease = listSettled;
+    paused.releaseStart();
+    await startup;
+
+    expect(settledBeforeRelease).toBe(false);
+    await expect(listing).resolves.toMatchObject([{ id: "slow", status: "running" }]);
+    await service.stopAllPlugins();
+  });
+
   it("does not publish an in-flight start after a later global disable", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);

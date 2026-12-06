@@ -2085,8 +2085,13 @@ async function assemblePaseoDaemon({
               agentMessageQueueStore,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
-            await pluginRuntime.start();
-            providerSnapshotManager.settlePluginProviders();
+            // Optional plugin compilation must not hold up ordinary daemon connections.
+            const pluginStartup = pluginRuntime.start();
+            void pluginStartup
+              .then(() => providerSnapshotManager.settlePluginProviders())
+              .catch((error) => {
+                logger.error({ err: error }, "Plugin startup failed");
+              });
             connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
             // Queues are restored before anything can prompt an agent or observe it as finished.
             await wsServer.agentMessages.start({
