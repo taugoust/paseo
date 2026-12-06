@@ -69,6 +69,7 @@ pi_tests=(
   "compaction"
   "configured RPC timeout"
   "admission"
+  "silent completion"
   "human command"
   "human input"
   "Pi tool result"
@@ -80,6 +81,7 @@ pi_tests=(
 )
 pi_pattern="$(IFS='|'; echo "${pi_tests[*]}")"
 vitest --exclude "**/*.e2e.test.ts" "${pi_suites[@]}" -t "$pi_pattern"
+vitest src/server/agent/agent-manager.test.ts -t "with silent=|turns an agent starts on its own"
 
 npm test --workspace=@getpaseo/builtin-plugins -- \
   codex-usage-source/server claude-usage-source/server

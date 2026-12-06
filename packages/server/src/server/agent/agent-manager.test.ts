@@ -10986,6 +10986,91 @@ test.each([
   },
 );
 
+test.each([
+  ["autonomous", "turn_completed", true, "idle", null],
+  ["autonomous", "turn_completed", false, "idle", "finished"],
+  ["autonomous", "turn_failed", true, "error", "error"],
+  ["autonomous", "turn_canceled", true, "idle", "finished"],
+  ["foreground", "turn_completed", true, "idle", "finished"],
+] as const)(
+  "%s %s with silent=%s settles %s with attention=%s",
+  async (mode, terminal, silent, status, expectedReason) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-silent-completion-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    class SilentSession extends TestAgentSession {
+      model = "before-completion";
+
+      override async getRuntimeInfo() {
+        return { ...(await super.getRuntimeInfo()), model: this.model };
+      }
+
+      override async startTurn(): Promise<{ turnId: string }> {
+        return { turnId: "silent-turn" };
+      }
+    }
+    class SilentClient extends TestAgentClient {
+      readonly session = new SilentSession({ provider: "codex", cwd: workdir });
+
+      override async createSession(): Promise<AgentSession> {
+        return this.session;
+      }
+    }
+    const client = new SilentClient();
+    const attentionReasons: string[] = [];
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+      onAgentAttention: ({ reason }) => attentionReasons.push(reason),
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    onTestFinished(async () => {
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    });
+    const running = waitForAgentLifecycle(manager, agent.id, "running");
+    const stream =
+      mode === "foreground" ? drainAsyncGenerator(manager.streamAgent(agent.id, "Question")) : null;
+    if (mode === "autonomous") {
+      client.session.pushEvent({ type: "turn_started", provider: "codex", turnId: "silent-turn" });
+    }
+    await running;
+    expect(manager.hasInFlightRun(agent.id)).toBe(true);
+    expect(manager.getAgent(agent.id)?.attention).toEqual({ requiresAttention: false });
+    // Force the completion's runtime refresh to publish state as well.
+    client.session.model = "after-completion";
+    const settled = waitForAgentLifecycle(manager, agent.id, status);
+    const event = {
+      type: terminal,
+      provider: "codex" as const,
+      turnId: "silent-turn",
+      silent,
+      error: "Failed despite silent flag",
+    };
+    client.session.pushEvent(event);
+    await settled;
+    await stream;
+    await manager.flush();
+    expect(manager.hasInFlightRun(agent.id)).toBe(false);
+    expect(attentionReasons).toEqual(expectedReason ? [expectedReason] : []);
+    expect(toAgentPayload(manager.getAgent(agent.id)!)).toMatchObject({
+      status,
+      requiresAttention: expectedReason !== null,
+      attentionReason: expectedReason,
+    });
+    expect(await storage.get(agent.id)).toMatchObject({
+      lastStatus: status,
+      requiresAttention: expectedReason !== null,
+      attentionReason: expectedReason,
+    });
+    manager.notifyAgentState(agent.id);
+    expect(attentionReasons).toEqual(expectedReason ? [expectedReason] : []);
+  },
+);
+
 test("turns an agent starts on its own keep its finish unread until it is read", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-autonomous-finish-unread-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -11039,6 +11124,25 @@ test("turns an agent starts on its own keep its finish unread until it is read",
   expect(toAgentPayload(manager.getAgent(agent.id)!)).toMatchObject({
     requiresAttention: true,
     attentionReason: "finished",
+  });
+
+  // A silent cycle must preserve that unread finish without notifying again.
+  const running = waitForAgentLifecycle(manager, agent.id, "running");
+  client.session.pushEvent({ type: "turn_started", provider: "codex", turnId: "silent-wake" });
+  await running;
+  const idle = waitForAgentLifecycle(manager, agent.id, "idle");
+  client.session.pushEvent({
+    type: "turn_completed",
+    provider: "codex",
+    turnId: "silent-wake",
+    silent: true,
+  });
+  await idle;
+  expect(attention).toHaveLength(3);
+  expect(manager.getAgent(agent.id)?.attention).toEqual({
+    requiresAttention: true,
+    attentionReason: "finished",
+    attentionTimestamp: unreadFinish,
   });
 
   // After the user reads the agent, its next finish is a new unread finish.
