@@ -1117,7 +1117,10 @@ test("closing an agent of an exited tmux server needs proof the server is gone",
     };
     try {
       if (!gone) {
-        await assert.rejects(topology.closeAgent(currentA, workspace));
+        await assert.rejects(
+          topology.closeAgent(currentA, workspace),
+          /Stale tmux server placement/,
+        );
         assert.deepEqual(await savedAgents(f), [currentA], "uncertain close kept the agent");
       } else {
         assert.equal(await topology.closeAgent(currentA, workspace), true);
