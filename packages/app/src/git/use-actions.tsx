@@ -628,9 +628,7 @@ export function useGitActions({
     t,
   });
 
-  const handleArchiveWorkspace = useCallback(() => {
-    archiveController.archive();
-  }, [archiveController]);
+  const handleArchiveWorkspace = archiveController.archive;
 
   const derived = deriveGitActionsState({
     isGit,
