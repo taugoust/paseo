@@ -120,6 +120,25 @@ module scenarios {
       .expect(not(s.pi.retired) and s.pi.alive and intrOf(s, 1).stage == IFailed)
       .expect(s.ses.turn == TurnSlot(2))
 
+  // Autonomous turns have null explicit ids. The epoch must keep an old clear answer
+  // from aborting a successor after the stopped turn completed naturally.
+  run staleClearDoesNotAbortAutonomousSuccessorTest =
+    init
+      .then(move("piAutoStart", canAutoStart(s), doAutoStart(s)))
+      .then(cancel)
+      .then(end(EndDone))
+      .then(settleRun)
+      .then(move("piAutoStart", canAutoStart(s), doAutoStart(s)))
+      .then(clear(1))
+      .expect(s.ses.turn == AutoSlot(2) and s.pi.rpcs == [])
+      .expect(s.pi.phase == PiRunning(2) and result(s, 1) == ResSettled)
+      .then(end(EndDone))
+      .then(settleRun)
+      .expect(s.ses.terms == [
+        (AutoSlot(1), TermCompleted, 1),
+        (AutoSlot(2), TermCompleted, 2),
+      ])
+
   // A run fails during Stop and Pi then refuses the abort. The failure ends the turn, so Stop
   // and a waiting replacement see the run settled.
   run abortRefusedAfterFailedRunTest =

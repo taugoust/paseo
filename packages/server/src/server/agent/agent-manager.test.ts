@@ -3854,6 +3854,42 @@ test("cancelAgentRun preserves running state when the provider interrupt hangs",
   }
 });
 
+test("cancelAgentRun retries an interrupt after the previous attempt was refused (#44)", async () => {
+  const interruptError = new Error("transient interrupt failure");
+  let interruptCalls = 0;
+  const fixture = await createControlledInterruptFixture({
+    name: "interrupt-retry-after-refusal",
+    agentId: "00000000-0000-4000-8000-000000000323",
+    turnId: "retryable-interrupt-turn",
+    interrupt: async (session) => {
+      interruptCalls += 1;
+      if (interruptCalls === 1) throw interruptError;
+      session.pushEvent({
+        type: "turn_canceled",
+        provider: session.provider,
+        turnId: "retryable-interrupt-turn",
+        reason: "interrupted",
+      });
+    },
+  });
+
+  try {
+    await fixture.startForegroundRun();
+
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+      status: "refused",
+      error: interruptError,
+    });
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+      status: "settled",
+    });
+    expect(interruptCalls).toBe(2);
+    expect(fixture.manager.getAgent(fixture.agentId)?.lifecycle).toBe("idle");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("cancelAgentRun preserves the active turn when the provider rejects the interrupt", async () => {
   const interruptError = new Error("A foreground turn is already active");
   const fixture = await createControlledInterruptFixture({
@@ -18019,7 +18055,7 @@ test("cancelAgentRun default interrupt timeout accommodates a 10s cancel grace p
   }
 });
 
-test("cancelAgentRun still force-cancels after 2s when an acknowledged non-ACP interrupt never emits a terminal event (#3256)", async () => {
+test("cancelAgentRun keeps an unsettled run tracked after an acknowledged interrupt (#57)", async () => {
   vi.useFakeTimers();
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-settlement-2s-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -18036,9 +18072,11 @@ test("cancelAgentRun still force-cancels after 2s when an acknowledged non-ACP i
     }
   }
 
+  let capturedSession: SilentInterruptSession | null = null;
   class SilentInterruptClient extends TestAgentClient {
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      return new SilentInterruptSession(config);
+      capturedSession = new SilentInterruptSession(config);
+      return capturedSession;
     }
   }
 
@@ -18057,9 +18095,21 @@ test("cancelAgentRun still force-cancels after 2s when an acknowledged non-ACP i
     await manager.waitForAgentRunStart(created.id);
 
     const cancelPromise = manager.cancelAgentRun(created.id);
-    // Must force-cancel after the 2s settlement rescue timeout, not wait 15s.
+    // An interrupt acknowledgement does not settle a run without its terminal event.
     await vi.advanceTimersByTimeAsync(2_100);
-    await expect(cancelPromise).resolves.toEqual({ status: "settled" });
+    await expect(cancelPromise).resolves.toEqual({ status: "in_progress" });
+    expect(manager.getAgent(created.id)).toMatchObject({
+      lifecycle: "running",
+      activeForegroundTurnId: "silent-interrupt-turn",
+    });
+    expect(manager.hasInFlightRun(created.id)).toBe(true);
+
+    capturedSession!.pushEvent({
+      type: "turn_canceled",
+      provider: "codex",
+      turnId: "silent-interrupt-turn",
+      reason: "interrupted",
+    });
     await draining;
     expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
   } finally {
