@@ -6644,14 +6644,11 @@ export class AgentManager {
     if (await this.timeline.describe(scope)) {
       if (session.provider === "pi") {
         // Hiding stale worker rows is cosmetic, so a history read failure must not block loading.
-        // Clients may have listed the parent before it loaded, so tell them about each hide.
-        const hides = await this.providerSubagents
+        await this.providerSubagents
           .reconcileHistoryHides(agentId, () => session.streamHistory())
           .catch((error: unknown) => {
             this.logger.warn({ err: error, agentId }, "Failed to hide historical Pi subagents");
-            return [];
           });
-        for (const update of hides) this.publishProviderSubagent(update);
       }
       return { kind: "kept" };
     }
