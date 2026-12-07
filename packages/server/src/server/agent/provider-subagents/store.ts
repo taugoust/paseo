@@ -175,13 +175,14 @@ export class ProviderSubagentStore {
   async reconcileHistoryHides(
     parentAgentId: string,
     history: () => AsyncIterable<AgentStreamEvent>,
-  ): Promise<void> {
+  ): Promise<ProviderSubagentStoreEvent[]> {
+    const updates: ProviderSubagentStoreEvent[] = [];
     const pending = new Set(
       (await this.list(parentAgentId))
         .filter((child) => child.provider === "pi")
         .map((child) => child.id),
     );
-    if (pending.size === 0) return;
+    if (pending.size === 0) return updates;
     for await (const event of history()) {
       if (
         event.type !== "provider_subagent" ||
@@ -190,10 +191,12 @@ export class ProviderSubagentStore {
         !pending.has(event.event.id)
       )
         continue;
-      await this.apply(parentAgentId, event.provider, event.event);
+      const update = await this.apply(parentAgentId, event.provider, event.event);
+      if (update) updates.push(update);
       pending.delete(event.event.id);
       if (pending.size === 0) break;
     }
+    return updates;
   }
 
   /** The parent's listed children, oldest first. Retired children are not listed. */
