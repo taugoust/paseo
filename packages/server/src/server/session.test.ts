@@ -531,6 +531,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
     status: "running" as const,
   };
   const pluginRuntime: NonNullable<SessionOptions["pluginRuntime"]> = {
+    waitUntilStarted: async () => {},
     before: async (_name, request) => {
       return request;
     },
@@ -663,6 +664,7 @@ test("losing daemon.manage releases the session's plugin subscriptions", async (
   const messages: SessionOutboundMessage[] = [];
   const release = vi.fn();
   const pluginRuntime = {
+    waitUntilStarted: async () => {},
     subscribe: () => () => {},
     subscribePluginRpc: () => ({ ready: Promise.resolve(), attach: () => {}, release }),
   } as unknown as NonNullable<SessionOptions["pluginRuntime"]>;
@@ -687,6 +689,7 @@ test("losing daemon.manage during a plugin RPC withholds its JSON and binary res
   const binaryMessages: Uint8Array[] = [];
   const outputs = new Map<string, (output: unknown) => void>();
   const pluginRuntime = {
+    waitUntilStarted: async () => {},
     subscribe: () => () => {},
     invokePluginRpc: (_pluginId: string, method: string) =>
       new Promise((resolve) => outputs.set(method, resolve)),
@@ -717,9 +720,25 @@ test("losing daemon.manage during a plugin RPC withholds its JSON and binary res
   expect(binaryMessages).toEqual([]);
 });
 
+test("returns an empty plugin catalog when the plugin service is unavailable", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({ messages });
+
+  await session.handleMessage({ type: "plugin.catalog.get.request", requestId: "catalog" });
+
+  expect(messages).toEqual([
+    {
+      type: "plugin.catalog.get.response",
+      payload: { requestId: "catalog", plugins: [] },
+    },
+  ]);
+  await session.cleanup();
+});
+
 test("leaves out the client bundles a catalog request already holds", async () => {
   const messages: SessionOutboundMessage[] = [];
   const pluginRuntime: NonNullable<SessionOptions["pluginRuntime"]> = {
+    waitUntilStarted: async () => {},
     before: async (_name, request) => request,
     emit: () => {},
     hasWorktreeManager: () => false,

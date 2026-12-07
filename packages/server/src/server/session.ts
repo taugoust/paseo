@@ -3143,25 +3143,34 @@ export class Session {
     }
     if (msg.type === "plugin.catalog.get.request") {
       const pluginRuntime = this.pluginRuntime;
-      if (!pluginRuntime) throw new Error("Plugin service is unavailable");
-      return pluginRuntime.waitUntilStarted().then(() => {
-        const cached = new Map(
-          msg.cachedClientBundles?.map((entry) => [entry.id, entry.clientBundleHash]),
-        );
-        const plugins = pluginRuntime
-          .catalog()
-          .map(({ clientBundle, ...plugin }) =>
-            plugin.clientBundleHash !== undefined &&
-            cached.get(plugin.id) === plugin.clientBundleHash
-              ? plugin
-              : Object.assign(plugin, { clientBundle }),
-          );
+      if (!pluginRuntime) {
         this.emit({
           type: "plugin.catalog.get.response",
-          payload: { requestId: msg.requestId, plugins },
+          payload: { requestId: msg.requestId, plugins: [] },
         });
         return undefined;
-      });
+      }
+      return pluginRuntime
+        .waitUntilStarted()
+        .catch(() => undefined)
+        .then(() => {
+          const cached = new Map(
+            msg.cachedClientBundles?.map((entry) => [entry.id, entry.clientBundleHash]),
+          );
+          const plugins = pluginRuntime
+            .catalog()
+            .map(({ clientBundle, ...plugin }) =>
+              plugin.clientBundleHash !== undefined &&
+              cached.get(plugin.id) === plugin.clientBundleHash
+                ? plugin
+                : Object.assign(plugin, { clientBundle }),
+            );
+          this.emit({
+            type: "plugin.catalog.get.response",
+            payload: { requestId: msg.requestId, plugins },
+          });
+          return undefined;
+        });
     }
     return undefined;
   }
@@ -3861,7 +3870,9 @@ export class Session {
 
   private dispatchProviderMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     const waitForPlugins = (operation: () => Promise<void>): Promise<void> =>
-      (this.pluginRuntime?.waitUntilStarted() ?? Promise.resolve()).then(operation);
+      (this.pluginRuntime?.waitUntilStarted() ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(operation);
     switch (msg.type) {
       case "list_provider_models_request":
         return waitForPlugins(() =>

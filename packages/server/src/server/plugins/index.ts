@@ -130,6 +130,7 @@ export class PluginService {
     { kind: "disable" | "remove"; completion: Promise<void> }
   >();
   private started = false;
+  private startupFailureLogged = false;
   private readonly settingsListeners = new Set<(pluginId: string, settingsId: string) => void>();
 
   constructor(
@@ -179,7 +180,9 @@ export class PluginService {
   };
 
   readonly openSession: PluginSessionsRuntime["openSession"] = async (request) => {
-    await this.waitUntilStarted();
+    if (!(await this.waitForAgentPlugins())) {
+      return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
+    }
     if (this.runtime.sessionAttachments) return this.runtime.sessionAttachments.open(request);
     return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
   };
@@ -193,7 +196,7 @@ export class PluginService {
   };
 
   readonly refreshSession: PluginSessionsRuntime["refreshSession"] = async (agentId, options) => {
-    await this.waitUntilStarted();
+    if (!(await this.waitForAgentPlugins())) return { stale: false };
     while (this.restarts.size > 0) await Promise.all(this.restarts);
     return (await this.runtime.sessionAttachments?.refresh(agentId, options)) ?? { stale: false };
   };
@@ -214,14 +217,15 @@ export class PluginService {
     input,
     signal,
   ) => {
-    await this.waitUntilStarted();
+    if (!(await this.waitForAgentPlugins()))
+      return { isError: true, text: `Plugin is not available: ${pluginId}` };
     if (!this.runtime.isToolPluginAvailable?.(pluginId, pluginInstanceId) || !this.runtime.callTool)
       return { isError: true, text: `Plugin is not available: ${pluginId}` };
     return this.runtime.callTool(pluginId, pluginInstanceId, agent, name, input, signal);
   };
 
   readonly wait: PluginLifecycle["wait"] = async (name, payload) => {
-    await this.waitUntilStarted();
+    if (!(await this.waitForAgentPlugins())) return;
     await this.runtime.wait?.(name, payload);
   };
 
@@ -230,7 +234,7 @@ export class PluginService {
   }
 
   readonly before: PluginLifecycle["before"] = async (name, request) => {
-    await this.waitUntilStarted();
+    if (!(await this.waitForAgentPlugins())) return request;
     if (this.runtime.before) {
       return this.runtime.before(name, request);
     }
@@ -307,12 +311,27 @@ export class PluginService {
   async start(): Promise<void> {
     if (this.started) return this.startupPromise;
     this.started = true;
-    this.startupPromise = this.startPlugins();
+    this.startupPromise = this.startPlugins().catch((error) => {
+      if (!this.startupFailureLogged) {
+        this.startupFailureLogged = true;
+        this.logger.error({ err: error }, "Plugin startup failed");
+      }
+      throw error;
+    });
     return this.startupPromise;
   }
 
   async waitUntilStarted(): Promise<void> {
     await this.startupPromise;
+  }
+
+  private async waitForAgentPlugins(): Promise<boolean> {
+    try {
+      await this.waitUntilStarted();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async startPlugins(): Promise<void> {

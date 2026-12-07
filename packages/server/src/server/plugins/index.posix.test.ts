@@ -1566,6 +1566,86 @@ export default function contribute(plugin: unknown) {
     await service.stopAllPlugins();
   });
 
+  it("continues agent operations without plugins when startup rejects", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const startupError = new Error("Plugin startup unavailable");
+    const logs: string[] = [];
+    const logger = pino({ level: "error" }, { write: (line) => logs.push(line) });
+    const paused = createPausedRuntime();
+    const builtinPlugins = {
+      ids: new Set<string>(),
+      load: async () => {
+        throw startupError;
+      },
+    } as BuiltinPluginLoader;
+    const service = new PluginService(logger, createStore(home), "0.4.0", {
+      runtime: paused.runtime,
+      builtinPlugins,
+    });
+    const request = {
+      agentId: "agent",
+      workspaceId: null,
+      provider: "test",
+      cwd: "/repo",
+      reason: "create" as const,
+      purpose: "interactive" as const,
+      title: null,
+      background: false,
+      labels: {},
+      metadata: {},
+      tools: [],
+      env: {},
+      mcpServers: {},
+    };
+
+    await expect(service.start()).rejects.toBe(startupError);
+    await expect(service.listPlugins()).rejects.toBe(startupError);
+    await expect(service.openSession(request)).resolves.toMatchObject({
+      ...request,
+      tools: [],
+      mcpServers: {},
+      mcpServerOwners: {},
+    });
+    await expect(
+      service.refreshSession("agent", {
+        reservedToolNames: async () => new Set<string>(),
+        agentFacts: async () => ({
+          workspaceId: null,
+          title: null,
+          background: false,
+          labels: {},
+          metadata: {},
+        }),
+      }),
+    ).resolves.toEqual({ stale: false });
+    await expect(
+      service.before("workspace.create.before", { source: { kind: "directory", path: "/repo" } }),
+    ).resolves.toEqual({ source: { kind: "directory", path: "/repo" } });
+    await expect(
+      service.wait("worktree.create.after", {
+        worktree: {
+          path: "/repo/worktree",
+          branch: "feature",
+          sourceCheckout: "/repo",
+          untrusted: false,
+        },
+      }),
+    ).resolves.toBeUndefined();
+    await expect(service.invokePluginRpc("example", "method", {})).rejects.toBe(startupError);
+    await expect(
+      service.callTool(
+        "example",
+        "instance",
+        {} as Parameters<typeof service.callTool>[2],
+        "tool",
+        {},
+      ),
+    ).resolves.toEqual({ isError: true, text: "Plugin is not available: example" });
+    expect(logs).toHaveLength(1);
+    await service.stopAllPlugins();
+  });
+
   it("does not publish an in-flight start after a later global disable", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
