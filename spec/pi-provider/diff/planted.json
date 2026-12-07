@@ -146,11 +146,11 @@
     "why": "A child the provider hid is listed again as soon as it reports anything."
   },
   {
-    "id": "replay-skips-hides",
+    "id": "replay-skips-removes",
     "file": "packages/server/src/server/agent/provider-subagents/store.ts",
-    "find": "        if (event.type === \"hide\") {\n          const update = await this.apply(parentAgentId, provider, event);\n          if (update) updates.push(update);\n        }\n        if (event.type !== \"remove\") continue;",
-    "replace": "        if (event.type !== \"remove\") continue;",
+    "find": "        if (event.type !== \"remove\") continue;\n        held.delete(event.id);",
+    "replace": "        if (event.type !== \"remove\") continue;\n        if (!held.has(event.id)) held.delete(event.id);",
     "adapters": ["subagents"],
-    "why": "After a daemon restart, reading the history no longer hides the children the provider hid, so they come back for good."
+    "why": "History replay must let a provider remove a stored child before a later upsert lists it again."
   }
 ]
