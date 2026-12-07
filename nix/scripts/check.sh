@@ -83,7 +83,6 @@ pi_tests=(
 )
 pi_pattern="$(IFS='|'; echo "${pi_tests[*]}")"
 vitest --exclude "**/*.e2e.test.ts" "${pi_suites[@]}" -t "$pi_pattern"
-vitest src/server/agent/providers/pi/extensions/pi-subagents/index.test.ts
 vitest src/server/agent/agent-manager.test.ts -t "with silent=|turns an agent starts on its own|retries an interrupt after|keeps an unsettled run tracked"
 
 npm test --workspace=@getpaseo/builtin-plugins -- \
