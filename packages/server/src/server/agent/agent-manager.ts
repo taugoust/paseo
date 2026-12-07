@@ -6641,7 +6641,17 @@ export class AgentManager {
       });
       return result.kind === "imported" ? { kind: "imported", subagents: [] } : { kind: "kept" };
     }
-    if (await this.timeline.describe(scope)) return { kind: "kept" };
+    if (await this.timeline.describe(scope)) {
+      if (session.provider === "pi") {
+        // Hiding stale worker rows is cosmetic, so a history read failure must not block loading.
+        await this.providerSubagents
+          .reconcileHistoryHides(agentId, () => session.streamHistory())
+          .catch((error: unknown) => {
+            this.logger.warn({ err: error, agentId }, "Failed to hide historical Pi subagents");
+          });
+      }
+      return { kind: "kept" };
+    }
     if (!options?.importMissingHistory) {
       await this.timeline.create(scope, { timestamp: now.toISOString() }, { inMemory });
       return { kind: "created" };
