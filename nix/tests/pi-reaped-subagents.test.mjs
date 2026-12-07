@@ -115,6 +115,8 @@ test("kept Pi timelines persist only matched history hides and skip the next sca
   const manager = Object.create(AgentManager.prototype);
   manager.timeline = timeline;
   manager.providerSubagents = store;
+  const published = [];
+  manager.publishProviderSubagent = (event) => published.push(event);
   await timeline.create({ agentId: "parent" }, { timestamp: new Date().toISOString() });
   const before = await timeline.fetch({ agentId: "parent" });
   assert.deepEqual(
@@ -127,6 +129,9 @@ test("kept Pi timelines persist only matched history hides and skip the next sca
     { kind: "kept" },
   );
   assert.deepEqual(await timeline.fetch({ agentId: "parent" }), before);
+  // Clients that listed the parent before it loaded must drop the rows too.
+  assert.ok(published.length > 0);
+  assert.ok(published.every((event) => event.type === "remove" && event.parentAgentId === "parent"));
   const restarted = new ProviderSubagentStore(timeline);
   assert.deepEqual(await restarted.list("parent"), []);
   await restarted.reconcileHistoryHides("parent", history);
