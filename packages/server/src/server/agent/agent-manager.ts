@@ -6641,7 +6641,12 @@ export class AgentManager {
       });
       return result.kind === "imported" ? { kind: "imported", subagents: [] } : { kind: "kept" };
     }
-    if (await this.timeline.describe(scope)) return { kind: "kept" };
+    if (await this.timeline.describe(scope)) {
+      if (session.provider === "pi") {
+        await this.providerSubagents.reconcileHistoryHides(agentId, () => session.streamHistory());
+      }
+      return { kind: "kept" };
+    }
     if (!options?.importMissingHistory) {
       await this.timeline.create(scope, { timestamp: now.toISOString() }, { inMemory });
       return { kind: "created" };
