@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentStreamEvent, AgentTimelineItem } from "../agent-sdk-types.js";
+import type { AgentProvider, AgentTimelineItem } from "../agent-sdk-types.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -165,35 +165,6 @@ export class ProviderSubagentStore {
       if (update) updates.push(update);
     }
     return updates;
-  }
-
-  /**
-   * Kept timelines predate managed-worker opt-out. Reconcile only their visibility,
-   * without importing or buffering the parent's owned history. Hidden children do
-   * not trigger another scan on the next load.
-   */
-  async reconcileHistoryHides(
-    parentAgentId: string,
-    history: () => AsyncIterable<AgentStreamEvent>,
-  ): Promise<void> {
-    const pending = new Set(
-      (await this.list(parentAgentId))
-        .filter((child) => child.provider === "pi")
-        .map((child) => child.id),
-    );
-    if (pending.size === 0) return;
-    for await (const event of history()) {
-      if (
-        event.type !== "provider_subagent" ||
-        event.provider !== "pi" ||
-        event.event.type !== "hide" ||
-        !pending.has(event.event.id)
-      )
-        continue;
-      await this.apply(parentAgentId, event.provider, event.event);
-      pending.delete(event.event.id);
-      if (pending.size === 0) break;
-    }
   }
 
   /** The parent's listed children, oldest first. Retired children are not listed. */

@@ -23,26 +23,6 @@ export interface SubagentPresentationCall {
   args: unknown;
   result: PiToolResult;
 }
-function isHarnessCall(call: SubagentPresentationCall): boolean {
-  const args = call.args;
-  // Detect before a result exists, including aborted historical launches.
-  const harnessArgs =
-    typeof args === "object" &&
-    args !== null &&
-    ["acceptance", "displayName", "worktree", "background", "operation"].some((key) => key in args);
-  return (
-    harnessArgs ||
-    /::paseo-child::\d+$/.test(call.callId) ||
-    (typeof args === "object" &&
-      args !== null &&
-      "_paseoWorkAgent" in args &&
-      args._paseoWorkAgent === true) ||
-    (typeof call.result === "object" &&
-      (call.result?.details?.tui_subagent === true ||
-        call.result?.details?.background_subagent === true))
-  );
-}
-
 export function projectSubagentToolPresentation(call: SubagentPresentationCall):
   | { managed: true; detail: ToolCallDetail }
   | {
@@ -52,7 +32,14 @@ export function projectSubagentToolPresentation(call: SubagentPresentationCall):
     }
   | undefined {
   if (call.toolName !== "subagent") return;
-  if (isHarnessCall(call)) {
+  if (
+    /::paseo-child::\d+$/.test(call.callId) ||
+    (typeof call.args === "object" &&
+      call.args !== null &&
+      "_paseoWorkAgent" in call.args &&
+      call.args._paseoWorkAgent === true) ||
+    (typeof call.result === "object" && call.result?.details?.tui_subagent === true)
+  ) {
     const { _paseoWorkAgent: _, ...args } = (call.args ?? {}) as Record<string, unknown>;
     return {
       managed: true,
