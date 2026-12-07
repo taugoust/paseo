@@ -2431,6 +2431,81 @@ describe("PiRpcAgentSession", () => {
     expect(fakeSession.controlRequests).toEqual(["clear_queue", "abort"]);
   });
 
+  test("a refused clear_queue releases the turn for a later terminal and Stop", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("stop this turn");
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    fakeSession.clearQueueError = new Error("Clear refused");
+    await expect(session.interrupt()).rejects.toThrow("Clear refused");
+    fakeSession.finishTurn({
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: "Provider failed",
+      content: [],
+    });
+    expect(events.turnLifecycleEvents()).toEqual([
+      { type: "turn_started", turnId },
+      { type: "turn_failed", turnId },
+    ]);
+    fakeSession.clearQueueError = null;
+    await session.startTurn("follow-up");
+    await session.interrupt();
+  });
+
+  test("a refused clear_queue preserves a terminal error received while clearing", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const clearing = Promise.withResolvers<void>();
+    fakeSession.clearQueueCompletion = clearing.promise;
+    fakeSession.clearQueueError = new Error("Clear refused");
+    const { turnId } = await session.startTurn("stop this turn");
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    const stopping = session.interrupt();
+    fakeSession.finishTurn({
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: "Provider failed",
+      content: [],
+    });
+    clearing.resolve();
+    await expect(stopping).rejects.toThrow("Clear refused");
+    expect(events.turnLifecycleEvents()).toEqual([
+      { type: "turn_started", turnId },
+      { type: "turn_failed", turnId },
+    ]);
+    await expect(events.nextTurnFailure()).resolves.toMatchObject({
+      error: expect.stringContaining("Provider failed"),
+    });
+  });
+
+  test("Stop aborts an autonomous successor while clear_queue is pending", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const clearing = Promise.withResolvers<void>();
+    fakeSession.clearQueueCompletion = clearing.promise;
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    const stopping = session.interrupt();
+    fakeSession.finishTurn({
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: "Run failed",
+      content: [],
+    });
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    clearing.resolve();
+    await stopping;
+    expect(fakeSession.controlRequests).toEqual(["clear_queue", "abort"]);
+    expect(events.turnLifecycleEvents()).toEqual([
+      { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+      { type: "turn_canceled", turnId: AUTONOMOUS_TURN_ID },
+    ]);
+  });
+
   test("still interrupts when an older Pi binary lacks clear_queue", async () => {
     const { pi, session } = await createSession();
     const fakeSession = pi.latestSession();

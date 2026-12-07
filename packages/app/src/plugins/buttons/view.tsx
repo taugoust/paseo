@@ -81,24 +81,13 @@ function ButtonEnvironment({ view, children }: { view: ButtonView; children: Rea
   );
 }
 
-function ButtonIcon({
-  view,
-  icon,
-  visible,
-}: {
-  view: ButtonView;
-  icon: PluginButtonIcon;
-  visible?: boolean;
-}) {
+function ButtonIcon({ view, icon }: { view: ButtonView; icon: PluginButtonIcon }) {
   const color = view.props.theme.colors.foregroundMuted;
   const size = view.entry.placement === "composer" ? 14 : 16;
   const Icon = pluginIconComponent(icon);
   return (
     <View
-      style={[
-        styles.icon,
-        visible === false && { position: "absolute", width: 0, height: 0, opacity: 0 },
-      ]}
+      style={styles.icon}
       pointerEvents="none"
       accessible={false}
       accessibilityElementsHidden
@@ -278,12 +267,11 @@ function ButtonControl({ view }: { view: ButtonView }) {
             composerPillStyles.body,
             styles.button,
             { justifyContent: "center" as const },
-            button.iconVisible === false && !entry.pending && { gap: 0 },
             (hovered || pressed || entry.open) && styles.active,
             disabled && styles.disabled,
           ]
         : headerButtonStyle(props.layout.compact, { hovered, pressed, open: entry.open }, disabled),
-    [composer, disabled, entry.open, entry.pending, button.iconVisible, props.layout.compact],
+    [composer, disabled, entry.open, props.layout.compact],
   );
   const contents = (
     <>
@@ -292,7 +280,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
           <LoadingSpinner size={14} color={props.theme.colors.foregroundMuted} />
         </View>
       ) : (
-        <ButtonIcon view={view} icon={button.icon} visible={button.iconVisible} />
+        <ButtonIcon view={view} icon={button.icon} />
       )}
       {label ? (
         <Text numberOfLines={1} style={composer ? styles.composerLabel : styles.label}>
@@ -349,13 +337,6 @@ function ButtonControl({ view }: { view: ButtonView }) {
       </Tooltip>
       {expanded ? (
         <PluginPopoverSurface
-          desktopWidth={
-            button.behavior.kind === "popover" &&
-            !props.layout.compact &&
-            props.layout.platform === "web"
-              ? button.desktopPopoverWidth
-              : undefined
-          }
           sheetTitle={button.title}
           side={composer ? "top" : "bottom"}
           align={composer ? "start" : "end"}

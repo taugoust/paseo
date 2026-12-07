@@ -166,12 +166,12 @@ property that a run that won't stop can always be stopped by retiring Pi.
 **Witnesses.** Each `w_` invariant must be violated by some run, which proves the state is
 reachable. Deeper states come from the scenarios.
 
-**Scenarios.** `quint test scenarios.qnt` walks 22 stories move by move.
+**Scenarios.** `quint test scenarios.qnt` walks 23 stories move by move.
 
 **Mutations.** Each entry in `mutations.json` breaks one guard. The named scenario or invariant
 must then fail.
 
-Results at the default settings (2000 samples, 30 steps, seed `0x5eed`): 6 typechecks, 22
+Results at the default settings (2000 samples, 30 steps, seed `0x5eed`): 6 typechecks, 23
 scenarios, safety on four steps, recovery, Apalache to depth 1, 24 witnesses and 13 mutations,
 50 checks in all. Apalache is slow on this model: depth 1 takes about a minute, depth 3 more than
 ten.
@@ -217,7 +217,7 @@ In `subagents` the real listing becomes the truth for the children that diverged
 remove or a replay settles each of them again. Each run prints how many traces resynced and how
 many steps were compared after a known mismatch.
 
-The default run replays 441 `turns` traces (400 random, 22 scenarios, 19 witness traces), 211
+The default run replays 442 `turns` traces (400 random, 23 scenarios, 19 witness traces), 211
 `archive` traces and 90 `subagents` traces in about 70 s. It covers every move except
 `settleTimeout`, which the model never enables. Most entries the default run doesn't reach are
 marked `optional` in `diff/expected.json`.
@@ -225,19 +225,9 @@ marked `optional` in `diff/expected.json`.
 **`--long`** replays ten times the traces, twice as long, from a fresh random seed it prints first.
 A stale rule is only a warning there. Rerun a failure with `--long --seed <seed>`.
 
-| Rule                                   | Adapter        | Bug |
-| -------------------------------------- | -------------- | --- |
-| `requests-missing-after-cancel`        | turns, archive | A   |
-| `requests-missing-after-replace`       | turns, archive | A   |
-| `requests-missing-after-archive`       | turns, archive | A   |
-| `terminals-missing-after-piSettle`     | turns, archive | B   |
-| `terminals-missing-after-piRejectStop` | turns, archive | B   |
-| `in-flight-after-piRejectStop`         | archive        | B   |
-| `requests-missing-after-piClear`       | turns, archive | E   |
-| `terminals-missing-after-stopTimeout`  | turns, archive | E   |
-| `retired-after-stopTimeout`            | archive        | E   |
-| `terminals-missing-after-piAbort`      | turns, archive | E   |
-| `listed-extra-after-subEvent`          | subagents      | C   |
+| Rule                          | Adapter   | Bug |
+| ----------------------------- | --------- | --- |
+| `listed-extra-after-subEvent` | subagents | C   |
 
 ```sh
 npm ci && npm run build:server-deps    # once
@@ -265,50 +255,25 @@ reason in the file:
 
 ## Bugs this model exposed
 
-Each was confirmed in the code. None is filed yet.
+Each was confirmed in the code. Fixed disagreements are removed from `diff/expected.json`.
 
-**A. Stop reuses a failed interrupt.** (#44) `cancelAgentRunNow` (`agent-manager.ts:5655`) keeps one
-interrupt per run and reuses it whatever its status. Once an interrupt fails, every later Stop and
-archive for that run returns refused at once (`agent-manager.ts:5736`) and sends nothing to Pi.
-Interleaving: turn 1 runs, Stop, Pi answers `clear_queue` with an error, Stop again: no request,
-refused; archive: refused the same way. The run stops only by ending on its own. The model
-interrupts again.
+**A. Stop reused a failed interrupt.** (#44, fixed) A refused stop request used to remain cached
+for the run, so a later Stop or archive could never retry. A later Stop now replaces a failed
+cached request. Concurrent callers still share the working interruption.
 
-**B. A refused `clear_queue` keeps the interruption.** (#45) `interrupt()` rethrows the `clear_queue`
-error (`providers/pi/agent.ts:1947`) without clearing `interruptingTurn`, and without the terminal
-handling the abort path has (`agent.ts:1972`). `completeTurn` (`agent.ts:3294`) then defers an
-error or abort of that turn to an abort answer that never comes. Interleaving: turn 1 runs, Stop,
-Pi refuses `clear_queue`, the run fails (`agent_end` with an error, then `agent_settled`): turn 1
-never ends and the manager keeps it running. With A, Stop cannot recover it; only a process exit
-can. The other order loses the error too: the run fails during Stop, then `clear_queue` is
-refused. In the model a failed interruption gives up the turn, so the failure ends it.
+**B. A refused `clear_queue` kept the interruption.** (#45, fixed) A refused clear left the turn
+waiting for an abort answer that would never arrive. Both stop request failure paths now release
+ownership and preserve any terminal error received while waiting.
 
-A and B need an interrupt to fail. Pi 1.5.2 answers `clear_queue` at once and `abort` after the
-run settles, so this takes an error inside Pi's handlers, a transport failure that is not an
-exit, or E.
+**C. Hidden provider subagents came back after a daemon restart.** (#46, fixed) Hides now live on
+child timeline records, so listing stays hidden even when history replay is skipped as unchanged.
+History applies hide, remove and upsert in order, allowing a later upsert to list a removed child.
+The model retains only the remaining optional `listed-extra-after-subEvent` disagreement.
 
-**C. Hidden provider subagents come back after a daemon restart.** (#46) Hides live only in memory
-(`provider-subagents/store.ts:89`), while the children's descriptors are durable in the timeline.
-After a restart, `listProviderSubagents` lists them again. History replay re-applies hides
-(`store.ts:176`), but a loaded agent replays only when its timeline is imported
-(`agent-manager.ts:6453`) or when reconciling appends rows; an unchanged reconcile returns first
-(`agent-manager.ts:3243`). Interleaving: Pi hides a legacy bridge child (the native subagent links
-mapper) or a managed subagent's row, the daemon restarts, the parent lists the child again. The
-model keeps hides durable.
-
-**D. Replay hides a child that a later remove re-listed.** (#46) `applyHistory` applies every hide but
-skips everything else for children the parent holds (`store.ts:176`). History hide, remove, upsert
-lists the child live, but after a restart the replay applies only the hide. Minor: Pi's mappers
-emit hides and upserts, not removes.
-
-**E. A second autonomous run takes the turn from Stop.** (#47) `agent_start` with no explicit turn
-advances `runAdmissionEpoch` (`agent.ts:2825`) even while an autonomous turn is still active, and
-keeps the old autonomous turn id. Interleaving: Pi runs by itself (turn A1), Stop sends
-`clear_queue`, the run fails (`agent_end` with an error, `agent_settled`), Pi starts another run
-before it answers. The interruption no longer owns A1: the `clear_queue` answer sends no `abort`,
-and a stop timeout fails instead of retiring Pi, which leads into A and B. The new run continues
-A1 and its end settles it. The model lets the new run continue the turn and keeps Stop in charge,
-which is what the code already does for an explicit turn.
+**E. A second autonomous run took the turn from Stop.** (#47, fixed) An autonomous restart
+advanced the admission epoch even when it continued an interrupted turn. Stop then skipped abort
+and could not retire Pi on timeout. Such a restart now keeps the interruption's ownership, as an
+explicit turn already did. A successor after natural completion is still a new admission.
 
 **F. Stop and replace reported a failed interrupt for a run that ended.** (#49, fixed) A run
 failed during Stop and Pi then refused the `abort`. `interrupt()` ended the turn with
@@ -330,12 +295,11 @@ answers `abort`. If that order ever changes, Stop after `agent_end` followed by 
 let the old run's `agent_settled` complete the new turn. The model encodes the order as an
 assumption and checks it with `noLateRun`.
 
-## The two failing manager tests
+## Manager test contract
 
-- The #3256 test "cancelAgentRun still force-cancels after 2s" (`agent-manager.test.ts:17887`)
-  is not target behaviour. It expects Stop to report a run settled that the provider never
-  settled. The model settles a run only on the provider's terminal event or the process exit
-  (`runsAgree`, `archiveAfterStop`). The test should expect `in_progress` and a running agent.
+- The #3256 Stop regression now expects `in_progress` and a running agent after an acknowledged
+  interrupt without a terminal event (#57). The model settles a run only on the provider's
+  terminal event or the process exit (`runsAgree`, `archiveAfterStop`).
   The replace path still force-cancels after the 2 s window (`agent-manager.ts:5711`). The model's
   `replace` move checks how a replacement waits, goes out and is refused, but not that
   force-cancel: in the target a Pi interrupt resolves only after its turn settled, so the window

@@ -92,7 +92,7 @@ import {
 import { PiCliRuntime } from "./cli-runtime.js";
 import {
   createPiExtensionHost,
-  piExtensionRuntimeBridge,
+  getPiExtensionRuntimeBridge,
   type PiExtensionEventOutput,
 } from "./extensions/index.js";
 import { NATIVE_SUBAGENTS_PREFIX } from "./extensions/pi-subagents/native-subagent-links.js";
@@ -832,7 +832,7 @@ function createPiPaseoExtensionFile({
 	    pi.registerMcpServer(name, config);
 	  }
 	  const submittedUserMessages = [];
-	  ${piExtensionRuntimeBridge}
+	  ${getPiExtensionRuntimeBridge()}
 
 	  function emitSubmittedUserEntries(ctx) {
 	    const entries = ctx.sessionManager.getEntries();
@@ -1947,6 +1947,7 @@ export class PiRpcAgentSession implements AgentSession {
       // COMPAT(piClearQueueFallback): added in v0.5.0, remove after 2027-03-01 once
       // the pi floor supports clear_queue (added in pi 0.84.4).
       if (!isPiMissingClearQueueRpc(error)) {
+        this.releaseFailedInterruption(interruption, epoch, eventTurnId, turnId);
         throw error;
       }
     }
@@ -1956,9 +1957,8 @@ export class PiRpcAgentSession implements AgentSession {
       throw new Error("Pi session closed during cancellation");
     }
     // The captured run may have settled and a successor may now own Pi while
-    // clearQueue was outstanding. Null turn IDs alone cannot distinguish two
-    // autonomous runs. Explicit admission and autonomous agent_start advance
-    // the epoch; agent_start for an already admitted explicit turn does not.
+    // clearQueue was outstanding. A newly admitted turn advances the epoch,
+    // but an autonomous run continuing the interrupted turn does not.
     if (
       this.runAdmissionEpoch !== epoch ||
       this.activeTurnId !== turnId ||
@@ -1971,37 +1971,40 @@ export class PiRpcAgentSession implements AgentSession {
     try {
       await this.runtimeSession.abort(canRetire);
     } catch (error) {
-      const terminalError =
-        this.runAdmissionEpoch === epoch &&
-        this.activeTurnId === turnId &&
-        this.currentTurnIdForEvent() === eventTurnId &&
-        this.interruptingTurn === interruption
-          ? interruption?.error
-          : null;
-      if (this.interruptingTurn === interruption) this.interruptingTurn = null;
-      if (terminalError) {
-        this.flushActiveAssistantContent(turnId ?? undefined);
-        this.usagePoller.stopTurn();
-        this.activeTurnId = null;
-        this.activeClientMessageId = null;
-        this.activeTurnStarted = false;
-        this.activeTurnStartedEmitted = false;
-        this.autonomousTurnId = null;
-        this.pendingSettledEnd = null;
-        this.activeAssistantMessageId = null;
-        this.pendingSteerSubmissions.length = 0;
-        this.clearNoTurnBuffers();
-        this.emit({
-          type: "turn_failed",
-          provider: this.provider,
-          turnId: eventTurnId,
-          error: terminalError,
-        });
-      }
+      this.releaseFailedInterruption(interruption, epoch, eventTurnId, turnId);
       throw error;
     }
     this.settleInterruptedAdmission(interruption, epoch, turnId, canSettleOnAbort);
     if (this.interruptingTurn === interruption) this.interruptingTurn = null;
+  }
+
+  private releaseFailedInterruption(
+    interruption: typeof this.interruptingTurn,
+    epoch: number,
+    eventTurnId: string | undefined,
+    turnId: string | null,
+  ): void {
+    const ownsTurn = this.interruptionOwnsTurn(interruption, epoch, eventTurnId);
+    const terminalError = ownsTurn ? interruption?.error : null;
+    if (this.interruptingTurn === interruption) this.interruptingTurn = null;
+    if (!terminalError) return;
+    this.flushActiveAssistantContent(turnId ?? undefined);
+    this.usagePoller.stopTurn();
+    this.activeTurnId = null;
+    this.activeClientMessageId = null;
+    this.activeTurnStarted = false;
+    this.activeTurnStartedEmitted = false;
+    this.autonomousTurnId = null;
+    this.pendingSettledEnd = null;
+    this.activeAssistantMessageId = null;
+    this.pendingSteerSubmissions.length = 0;
+    this.clearNoTurnBuffers();
+    this.emit({
+      type: "turn_failed",
+      provider: this.provider,
+      turnId: eventTurnId,
+      error: terminalError,
+    });
   }
 
   private canSettleAbortAcknowledgment(): boolean {
@@ -2823,7 +2826,9 @@ export class PiRpcAgentSession implements AgentSession {
         });
         return;
       case "agent_start":
-        if (!this.activeTurnId) {
+        // An autonomous successor continues the interrupted turn until Stop
+        // finishes. Only a genuinely new admission may escape its ownership.
+        if (!this.activeTurnId && !this.interruptingTurn) {
           this.runAdmissionEpoch += 1;
         } else {
           this.forgetInterruptedRunError();

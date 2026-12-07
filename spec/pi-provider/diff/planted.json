@@ -10,7 +10,7 @@
   {
     "id": "clear-queue-error-swallowed",
     "file": "packages/server/src/server/agent/providers/pi/agent.ts",
-    "find": "      if (!isPiMissingClearQueueRpc(error)) {\n        throw error;\n      }",
+    "find": "      if (!isPiMissingClearQueueRpc(error)) {\n        this.releaseFailedInterruption(interruption, epoch, eventTurnId, turnId);\n        throw error;\n      }",
     "replace": "      if (!isPiMissingClearQueueRpc(error)) {\n        void error;\n      }",
     "adapters": ["turns"],
     "why": "When Pi refuses clear_queue, Stop carries on and aborts as if it had worked, and the user never learns that Stop failed."

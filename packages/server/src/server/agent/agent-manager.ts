@@ -5653,7 +5653,7 @@ export class AgentManager {
     // idempotent per run token, including concurrent/repeated Stop requests.
     // Do not acquire the foreground lane: replacement may already own it.
     let interrupt = this.runInterrupts.get(run.settledPromise);
-    if (!interrupt) {
+    if (!interrupt || interrupt.status === "failed") {
       const request: RunInterrupt = {
         token: run.token,
         status: "pending",

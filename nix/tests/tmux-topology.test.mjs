@@ -1572,7 +1572,7 @@ test("background job presentation requires a valid job marker and matching live 
     );
   }
   assert.equal(
-    await classifyBackgroundJobPane({ ...input, dead: true }, async () =>
+    await classifyBackgroundJobPane({ ...input, pid: "", dead: true }, async () =>
       assert.fail("retained dead pane needs no live process"),
     ),
     true,
@@ -1673,7 +1673,7 @@ test("job launch evidence validates creation, commit, completion and rejects sta
   await save(committed);
   assert.equal(await classifyBackgroundJobLaunch(pane, owner), true);
   assert.equal(
-    await classifyBackgroundJobLaunch({ ...pane, dead: true }, async () => undefined),
+    await classifyBackgroundJobLaunch({ ...pane, panePid: "", dead: true }, async () => undefined),
     true,
   );
   assert.equal(await classifyBackgroundJobLaunch({ ...pane, paneId: "%5" }, owner), false);
