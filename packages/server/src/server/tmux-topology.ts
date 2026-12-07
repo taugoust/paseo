@@ -257,14 +257,10 @@ export async function classifyBackgroundJobPane(
   readOwner: ReadPiOwner = readPiProcessIdentity,
 ): Promise<boolean> {
   const token = /^linux-proc:([0-9]+)$/.exec(input.startToken ?? "");
-  if (
-    !/^job-[0-9a-f]{24}$/.test(input.jobId ?? "") ||
-    !/^[1-9][0-9]*$/.test(input.pid ?? "") ||
-    !Number.isSafeInteger(Number(input.pid)) ||
-    !token
-  )
-    return false;
+  if (!/^job-[0-9a-f]{24}$/.test(input.jobId ?? "") || !token) return false;
   if (input.dead) return true; // tmux's retained dead pane cannot become a different live process.
+  if (!/^[1-9][0-9]*$/.test(input.pid ?? "") || !Number.isSafeInteger(Number(input.pid)))
+    return false;
   const owner = await readOwner(input.pid!);
   return (
     !!owner && owner.startToken.endsWith(`:${token[1]}`) && !["Z", "X", "x"].includes(owner.state)
@@ -618,7 +614,7 @@ export async function classifyBackgroundJobLaunch(
     if (intent.paneId !== undefined) {
       return (
         intent.paneId === pane.paneId &&
-        String(intent.panePid) === pane.panePid &&
+        (pane.dead || String(intent.panePid) === pane.panePid) &&
         (await classifyBackgroundJobPane(
           {
             jobId: intent.jobId,
