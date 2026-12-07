@@ -5,8 +5,8 @@ import { createElement, Fragment } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useGitActions } from "./use-actions";
 
-const { archive, toast, t, workspace } = vi.hoisted(() => ({
-  archive: vi.fn(),
+const { archiveAttempt, toast, t, workspace } = vi.hoisted(() => ({
+  archiveAttempt: vi.fn(),
   toast: { error: vi.fn(), show: vi.fn() },
   t: (key: string) => key,
   workspace: {
@@ -18,12 +18,11 @@ const { archive, toast, t, workspace } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@/workspace/use-workspace-archive", () => ({
-  useWorkspaceArchive: () => ({
-    archive,
-    isConfirming: false,
-    isShowingArchiveIndicator: false,
-  }),
+// Keep the real archive hook and its callback dependencies. Only the external archive attempt
+// is observed, so this test never contacts a daemon or archives a real workspace.
+vi.mock("@/workspace/workspace-archive", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/workspace/workspace-archive")>()),
+  runWorkspaceArchiveAttempt: archiveAttempt,
 }));
 vi.mock("@/stores/session-store", () => {
   const state = { sessions: {} };
@@ -86,19 +85,25 @@ const INPUT = {
 };
 
 describe("useGitActions archive action", () => {
-  beforeEach(() => archive.mockClear());
+  beforeEach(() => archiveAttempt.mockClear());
 
   it("keeps the archive action stable across unrelated rerenders and still archives", () => {
     const { result, rerender } = renderHook(() => useGitActions(INPUT));
     const initialArchiveAction = result.current.archiveWorkspace;
     const initialGitActions = result.current.gitActions;
 
-    rerender();
-
-    expect(result.current.archiveWorkspace).toBe(initialArchiveAction);
-    expect(result.current.gitActions).toBe(initialGitActions);
+    for (let render = 0; render < 3; render += 1) {
+      rerender();
+      expect(result.current.archiveWorkspace).toBe(initialArchiveAction);
+      expect(result.current.gitActions).toBe(initialGitActions);
+    }
     expect(result.current.archiveWorkspace).not.toBeNull();
     act(() => result.current.archiveWorkspace?.());
-    expect(archive).toHaveBeenCalledTimes(1);
+    expect(archiveAttempt).toHaveBeenCalledTimes(1);
+    expect(archiveAttempt).toHaveBeenCalledWith({
+      workspace: { serverId: INPUT.serverId, workspaceId: INPUT.workspaceId },
+      confirm: undefined,
+      archive: expect.any(Function),
+    });
   });
 });

@@ -267,6 +267,7 @@ function useWorkspaceScreenArchiveController({
   );
   const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
   const archiveRisk = resolveWorkspaceArchiveRisk(workspaceDescriptor, gitStatus);
+  const warningLabels = useMemo(() => getWorktreeArchiveWarningLabels(t), [t]);
 
   const controller = useWorkspaceArchive({
     serverId,
@@ -275,7 +276,7 @@ function useWorkspaceScreenArchiveController({
     workspaceDirectory: workspaceDescriptor?.workspaceDirectory ?? "",
     name: workspaceDescriptor?.name ?? branchLabel,
     diffStat: workspaceDescriptor?.diffStat ?? null,
-    warningLabels: getWorktreeArchiveWarningLabels(t),
+    warningLabels,
     onSetHiding: setIsHidingWorkspace,
     onArchiveStarted: (archived) => {
       redirectIfArchivingActiveWorkspace({
