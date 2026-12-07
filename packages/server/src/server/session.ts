@@ -597,6 +597,7 @@ export interface SessionOptions {
   workspaceAutoName: WorkspaceAutoName;
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
+    waitUntilStarted(): Promise<void>;
     wait: import("./plugins/lifecycle/index.js").PluginLifecycle["wait"];
     before: import("./plugins/lifecycle/index.js").PluginLifecycle["before"];
     emit: import("./plugins/lifecycle/index.js").PluginLifecycle["emit"];
@@ -3089,16 +3090,19 @@ export class Session {
       });
     }
     if (msg.type === "plugin.logs.get.request") {
-      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      this.emit({
-        type: "plugin.logs.get.response",
-        payload: {
-          requestId: msg.requestId,
-          pluginId: msg.pluginId,
-          entries: this.pluginRuntime.getLogs(msg.pluginId),
-        },
+      const pluginRuntime = this.pluginRuntime;
+      if (!pluginRuntime) throw new Error("Plugin service is unavailable");
+      return pluginRuntime.waitUntilStarted().then(() => {
+        this.emit({
+          type: "plugin.logs.get.response",
+          payload: {
+            requestId: msg.requestId,
+            pluginId: msg.pluginId,
+            entries: pluginRuntime.getLogs(msg.pluginId),
+          },
+        });
+        return undefined;
       });
-      return undefined;
     }
     if (msg.type === "plugin.reload.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
@@ -3138,19 +3142,35 @@ export class Session {
       });
     }
     if (msg.type === "plugin.catalog.get.request") {
-      const cached = new Map(
-        msg.cachedClientBundles?.map((entry) => [entry.id, entry.clientBundleHash]),
-      );
-      const plugins = (this.pluginRuntime?.catalog() ?? []).map(({ clientBundle, ...plugin }) =>
-        plugin.clientBundleHash !== undefined && cached.get(plugin.id) === plugin.clientBundleHash
-          ? plugin
-          : Object.assign(plugin, { clientBundle }),
-      );
-      this.emit({
-        type: "plugin.catalog.get.response",
-        payload: { requestId: msg.requestId, plugins },
-      });
-      return undefined;
+      const pluginRuntime = this.pluginRuntime;
+      if (!pluginRuntime) {
+        this.emit({
+          type: "plugin.catalog.get.response",
+          payload: { requestId: msg.requestId, plugins: [] },
+        });
+        return undefined;
+      }
+      return pluginRuntime
+        .waitUntilStarted()
+        .catch(() => undefined)
+        .then(() => {
+          const cached = new Map(
+            msg.cachedClientBundles?.map((entry) => [entry.id, entry.clientBundleHash]),
+          );
+          const plugins = pluginRuntime
+            .catalog()
+            .map(({ clientBundle, ...plugin }) =>
+              plugin.clientBundleHash !== undefined &&
+              cached.get(plugin.id) === plugin.clientBundleHash
+                ? plugin
+                : Object.assign(plugin, { clientBundle }),
+            );
+          this.emit({
+            type: "plugin.catalog.get.response",
+            payload: { requestId: msg.requestId, plugins },
+          });
+          return undefined;
+        });
     }
     return undefined;
   }
@@ -3158,8 +3178,10 @@ export class Session {
   private dispatchPluginRpcMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     if (msg.type === "plugin.rpc.invoke.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      return this.pluginRuntime
-        .invokePluginRpc(msg.pluginId, msg.method, msg.input)
+      const pluginRuntime = this.pluginRuntime;
+      return pluginRuntime
+        .waitUntilStarted()
+        .then(() => pluginRuntime.invokePluginRpc(msg.pluginId, msg.method, msg.input))
         .then((output) => this.replyPluginRpc(msg, output));
     }
     if (msg.type === "plugin.rpc.subscribe.request") return this.subscribePluginRpc(msg);
@@ -3195,6 +3217,7 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "plugin.rpc.subscribe.request" }>,
   ): Promise<void> {
     if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
+    await this.pluginRuntime.waitUntilStarted();
     const subscription = this.pluginRuntime.subscribePluginRpc(
       request.pluginId,
       request.method,
@@ -3846,33 +3869,57 @@ export class Session {
   }
 
   private dispatchProviderMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    const waitForPlugins = (operation: () => Promise<void>): Promise<void> =>
+      (this.pluginRuntime?.waitUntilStarted() ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(operation);
     switch (msg.type) {
       case "list_provider_models_request":
-        return this.providerCatalogSession.handleListProviderModelsRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleListProviderModelsRequest(msg),
+        );
       case "list_provider_modes_request":
-        return this.providerCatalogSession.handleListProviderModesRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleListProviderModesRequest(msg),
+        );
       case "list_provider_features_request":
-        return this.providerCatalogSession.handleListProviderFeaturesRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleListProviderFeaturesRequest(msg),
+        );
       case "provider.controls.list.request":
-        return this.providerCatalogSession.handleProviderControlsListRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleProviderControlsListRequest(msg),
+        );
       case "list_available_providers_request":
-        return this.providerCatalogSession.handleListAvailableProvidersRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleListAvailableProvidersRequest(msg),
+        );
       case "get_providers_snapshot_request":
-        return this.providerCatalogSession.handleGetProvidersSnapshotRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleGetProvidersSnapshotRequest(msg),
+        );
       case "refresh_providers_snapshot_request":
-        return this.providerCatalogSession.handleRefreshProvidersSnapshotRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleRefreshProvidersSnapshotRequest(msg),
+        );
       case "provider_diagnostic_request":
-        return this.providerCatalogSession.handleProviderDiagnosticRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleProviderDiagnosticRequest(msg),
+        );
       case "provider.installation.inspect.request":
-        return this.providerCatalogSession.handleInspectProviderInstallationRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleInspectProviderInstallationRequest(msg),
+        );
       case "provider.installation.check_updates.request":
-        return this.providerCatalogSession.handleCheckProviderUpdatesRequest(msg);
+        return waitForPlugins(() =>
+          this.providerCatalogSession.handleCheckProviderUpdatesRequest(msg),
+        );
       case "provider.installation.update.request":
-        return this.providerCatalogSession.handleUpdateProviderRequest(msg);
+        return waitForPlugins(() => this.providerCatalogSession.handleUpdateProviderRequest(msg));
       case "provider.usage.list.request":
-        return this.usageSession.handleLegacyList(msg);
+        return waitForPlugins(() => this.usageSession.handleLegacyList(msg));
       case "usage.list_reports.request":
-        return this.usageSession.handleListReports(msg);
+        return waitForPlugins(() => this.usageSession.handleListReports(msg));
       default:
         return undefined;
     }

@@ -420,9 +420,9 @@ and transport ownership in the app host runtime. See the [public host API contra
 
 Each subprocess gets an exclusively owned `plugin:<id>` session. That identity is reserved from
 normal clients, never resumes another session, and is cleaned immediately on exit without reconnect
-grace. During daemon startup, plugin sessions may connect while application WebSockets remain
-paused; the daemon accepts clients only after configured plugins have settled and the initial
-catalog is complete.
+grace. Application WebSockets accept connections while configured plugins load. Requests that need
+plugin hooks, tools, catalogs, or management wait for startup to settle; ordinary daemon operations
+remain available during plugin loading.
 
 The app retains client bundles per host in its file cache (IndexedDB on web), keyed by plugin ID
 and the daemon's SHA-256. A cold client verifies stored contents before advertising their hashes;

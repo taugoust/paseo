@@ -64,9 +64,97 @@ type WebSocketProbeResult =
   | { status: "connected" }
   | { status: "rejected"; statusCode: number | null };
 
+class FailingBuiltinPluginLoader extends BuiltinPluginLoader {
+  constructor(private readonly failure: Error) {
+    super(undefined, []);
+  }
+
+  async load(): Promise<void> {
+    throw this.failure;
+  }
+}
+
+class DelayedBuiltinPluginLoader extends BuiltinPluginLoader {
+  readonly started: Promise<void>;
+  private release!: () => void;
+  private markStarted!: () => void;
+  private readonly gate: Promise<void>;
+
+  constructor() {
+    super(undefined, []);
+    this.started = new Promise((resolve) => {
+      this.markStarted = resolve;
+    });
+    this.gate = new Promise((resolve) => {
+      this.release = resolve;
+    });
+  }
+
+  async load(start: Parameters<BuiltinPluginLoader["load"]>[0]): Promise<void> {
+    this.markStarted();
+    await this.gate;
+    await super.load(start);
+  }
+
+  finish(): void {
+    this.release();
+  }
+}
+
 describe("paseo daemon bootstrap", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  test("settles provider snapshots when plugin startup rejects", async () => {
+    const logs: string[] = [];
+    const logger = pino({ level: "warn" }, { write: (line) => logs.push(line) });
+    const daemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      builtinPlugins: new FailingBuiltinPluginLoader(new Error("Plugin startup unavailable")),
+      logger,
+      providerOverrides: { "missing-plugin-provider": { enabled: false } },
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+
+    try {
+      await client.connect();
+      const snapshot = await client.getProvidersSnapshot();
+
+      expect(snapshot.entries.length).toBeGreaterThan(0);
+      expect(
+        logs
+          .map((line) => JSON.parse(line) as { provider?: string; msg?: string })
+          .filter((entry) => entry.msg === "Provider override matches no registered provider"),
+      ).toEqual([expect.objectContaining({ provider: "missing-plugin-provider" })]);
+    } finally {
+      await client.close();
+      await daemon.close();
+    }
+  });
+
+  test("accepts ordinary requests while plugin startup is pending", async () => {
+    const port = await findFreePort();
+    const loader = new DelayedBuiltinPluginLoader();
+    const daemonPromise = createTestPaseoDaemon({
+      relayEnabled: false,
+      listenPort: port,
+      builtinPlugins: loader,
+    });
+    await loader.started;
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${port}/ws` });
+    let daemon: Awaited<typeof daemonPromise> | undefined;
+
+    try {
+      await client.connect();
+      const status = await client.getDaemonStatus({ includeProviders: false });
+      expect(status.pid).toBe(process.pid);
+    } finally {
+      loader.finish();
+      daemon = await daemonPromise;
+      await client.close();
+      await daemon.close();
+    }
   });
 
   test("switches Tailscale live and requires confirmation from the extra listener", async () => {

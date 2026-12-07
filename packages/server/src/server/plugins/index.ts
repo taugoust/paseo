@@ -123,12 +123,14 @@ export class PluginService {
   private readonly providerIdsByPlugin = new Map<string, readonly string[]>();
   private readonly providerListeners = new Set<() => void>();
   private lifecycle = Promise.resolve();
+  private startupPromise: Promise<void> = Promise.resolve();
   private globalStartsBlocked = true;
   private readonly pendingOperations = new Map<
     string,
     { kind: "disable" | "remove"; completion: Promise<void> }
   >();
   private started = false;
+  private startupFailureLogged = false;
   private readonly settingsListeners = new Set<(pluginId: string, settingsId: string) => void>();
 
   constructor(
@@ -178,6 +180,9 @@ export class PluginService {
   };
 
   readonly openSession: PluginSessionsRuntime["openSession"] = async (request) => {
+    if (!(await this.waitForAgentPlugins())) {
+      return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
+    }
     if (this.runtime.sessionAttachments) return this.runtime.sessionAttachments.open(request);
     return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
   };
@@ -191,6 +196,7 @@ export class PluginService {
   };
 
   readonly refreshSession: PluginSessionsRuntime["refreshSession"] = async (agentId, options) => {
+    if (!(await this.waitForAgentPlugins())) return { stale: false };
     while (this.restarts.size > 0) await Promise.all(this.restarts);
     return (await this.runtime.sessionAttachments?.refresh(agentId, options)) ?? { stale: false };
   };
@@ -211,12 +217,15 @@ export class PluginService {
     input,
     signal,
   ) => {
+    if (!(await this.waitForAgentPlugins()))
+      return { isError: true, text: `Plugin is not available: ${pluginId}` };
     if (!this.runtime.isToolPluginAvailable?.(pluginId, pluginInstanceId) || !this.runtime.callTool)
       return { isError: true, text: `Plugin is not available: ${pluginId}` };
     return this.runtime.callTool(pluginId, pluginInstanceId, agent, name, input, signal);
   };
 
   readonly wait: PluginLifecycle["wait"] = async (name, payload) => {
+    if (!(await this.waitForAgentPlugins())) return;
     await this.runtime.wait?.(name, payload);
   };
 
@@ -225,6 +234,7 @@ export class PluginService {
   }
 
   readonly before: PluginLifecycle["before"] = async (name, request) => {
+    if (!(await this.waitForAgentPlugins())) return request;
     if (this.runtime.before) {
       return this.runtime.before(name, request);
     }
@@ -299,8 +309,32 @@ export class PluginService {
   }
 
   async start(): Promise<void> {
-    if (this.started) return;
+    if (this.started) return this.startupPromise;
     this.started = true;
+    this.startupPromise = this.startPlugins().catch((error) => {
+      if (!this.startupFailureLogged) {
+        this.startupFailureLogged = true;
+        this.logger.error({ err: error }, "Plugin startup failed");
+      }
+      throw error;
+    });
+    return this.startupPromise;
+  }
+
+  async waitUntilStarted(): Promise<void> {
+    await this.startupPromise;
+  }
+
+  private async waitForAgentPlugins(): Promise<boolean> {
+    try {
+      await this.waitUntilStarted();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async startPlugins(): Promise<void> {
     const config = this.configStore.get();
     this.globalStartsBlocked = config.pluginsEnabled !== true;
     await this.builtinPlugins.load(async (plugin) => {
@@ -333,6 +367,7 @@ export class PluginService {
   }
 
   async listPlugins(): Promise<PluginListItem[]> {
+    await this.waitUntilStarted();
     const config = this.configStore.get();
     const running = new Set(this.runtime.catalog().map((plugin) => plugin.id));
     const plugins = await Promise.all(
@@ -395,6 +430,7 @@ export class PluginService {
   }
 
   async installDirectory(input: { path: string; id?: string }): Promise<PluginListItem> {
+    await this.waitUntilStarted();
     return this.enqueue(async () => {
       const directory = path.resolve(input.path);
       const manifest = await readPluginManifest(directory);
@@ -418,6 +454,7 @@ export class PluginService {
   }
 
   async inspectDirectory(configuredPath: string): Promise<{ id: string }> {
+    await this.waitUntilStarted();
     return readPluginManifest(path.resolve(configuredPath));
   }
 
@@ -426,6 +463,7 @@ export class PluginService {
     id?: string;
     ref?: string;
   }): Promise<PluginListItem> {
+    await this.waitUntilStarted();
     if (input.id) this.assertPluginIdNotReserved(input.id);
     const reference = parsePluginSourceReference(input.source);
     if (reference.kind === "directory") {
@@ -483,15 +521,18 @@ export class PluginService {
   }
 
   /** Reads the default registry's directory. Not queued: it touches no local state. */
-  listRegistry() {
+  async listRegistry() {
+    await this.waitUntilStarted();
     return this.requireManagedSources().listRegistry();
   }
 
-  getRegistryPlugin(id: string) {
+  async getRegistryPlugin(id: string) {
+    await this.waitUntilStarted();
     return this.requireManagedSources().getRegistryPlugin(id);
   }
 
   async statusSources(pluginId?: string): Promise<PluginSourceStatusItem[]> {
+    await this.waitUntilStarted();
     return this.enqueue(async () => {
       const sources = this.configStore.get().plugins ?? {};
       const selected = pluginId
@@ -508,6 +549,7 @@ export class PluginService {
 
   // COMPAT(plugin-immediate-update): added in v0.8.0; remove after 2027-03-16 when clients use reviewed targets.
   async updateSources(_pluginId?: string): Promise<PluginSourceUpdateItem[]> {
+    await this.waitUntilStarted();
     throw new Error("Update the client to review plugin updates before applying them.");
   }
 
@@ -515,6 +557,7 @@ export class PluginService {
     pluginId?: string;
     target?: PluginUpdateSelection;
   }): Promise<PluginUpdatePreview[]> {
+    await this.waitUntilStarted();
     if (input.target && !input.pluginId)
       throw new Error("An explicit update target requires one plugin ID");
     const sources = this.configStore.get().plugins ?? {};
@@ -540,6 +583,7 @@ export class PluginService {
   }
 
   async applyUpdates(proposals: PluginUpdateProposal[]): Promise<PluginUpdateResult[]> {
+    await this.waitUntilStarted();
     return this.enqueue(async () => {
       const results: PluginUpdateResult[] = [];
       for (const proposal of proposals) {
@@ -558,6 +602,7 @@ export class PluginService {
   }
 
   async reloadPlugin(pluginId: string): Promise<PluginListItem> {
+    await this.waitUntilStarted();
     return this.enqueue(async () => {
       const source = this.requireEnabledSource(pluginId);
       if (this.configStore.get().pluginsEnabled !== true) {
@@ -574,6 +619,7 @@ export class PluginService {
   }
 
   async enablePlugin(pluginId: string): Promise<PluginListItem> {
+    await this.waitUntilStarted();
     await this.patchSource(pluginId, (source) => ({ ...source, enabled: true }));
     this.errors.delete(pluginId);
     return this.enqueue(async () => {
@@ -589,6 +635,7 @@ export class PluginService {
   }
 
   async disablePlugin(pluginId: string): Promise<PluginListItem> {
+    await this.waitUntilStarted();
     const operation = {
       kind: "disable",
       completion: this.patchSource(pluginId, (source) => ({ ...source, enabled: false })),
@@ -610,6 +657,7 @@ export class PluginService {
   }
 
   async removePlugin(pluginId: string): Promise<void> {
+    await this.waitUntilStarted();
     this.requireSource(pluginId);
     const operation = { kind: "remove", completion: this.removeSource(pluginId) } as const;
     this.pendingOperations.set(pluginId, operation);
@@ -634,7 +682,8 @@ export class PluginService {
     });
   }
 
-  invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown> {
+  async invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown> {
+    await this.waitUntilStarted();
     return this.runtime.invoke(pluginId, method, input);
   }
 
