@@ -111,6 +111,8 @@ export interface TimelineChild {
   descriptor: ProviderSubagentDescriptor | null;
   /** Spawned by a rewound turn. Its rows stay stored; it is no longer listed. */
   retired: boolean;
+  /** Hidden by the provider while retaining its history. */
+  hidden: boolean;
 }
 
 /** Picks the children a retirement takes with it, from the rows it retires. */
@@ -191,6 +193,8 @@ export interface AgentTimelineBackend {
   child(scope: TimelineScope): MaybePromise<TimelineChild | null>;
   /** Stores a child's descriptor, creating its scope when absent. */
   setChild(scope: TimelineScope, descriptor: ProviderSubagentDescriptor): MaybePromise<void>;
+  /** Stores a child's hidden state, creating its scope when absent. */
+  setChildHidden(scope: TimelineScope, hidden: boolean): MaybePromise<void>;
   attachProviderMessageId(
     scope: TimelineScope,
     clientMessageId: string,

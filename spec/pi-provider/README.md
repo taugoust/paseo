@@ -227,9 +227,7 @@ A stale rule is only a warning there. Rerun a failure with `--long --seed <seed>
 
 | Rule                          | Adapter   | Bug |
 | ----------------------------- | --------- | --- |
-| `listed-extra-after-restart`  | subagents | C   |
 | `listed-extra-after-subEvent` | subagents | C   |
-| `listed-missing-after-replay` | subagents | D   |
 
 ```sh
 npm ci && npm run build:server-deps    # once
@@ -267,19 +265,10 @@ cached request. Concurrent callers still share the working interruption.
 waiting for an abort answer that would never arrive. Both stop request failure paths now release
 ownership and preserve any terminal error received while waiting.
 
-**C. Hidden provider subagents come back after a daemon restart.** (#46) Hides live only in memory
-(`provider-subagents/store.ts:89`), while the children's descriptors are durable in the timeline.
-After a restart, `listProviderSubagents` lists them again. History replay re-applies hides
-(`store.ts:176`), but a loaded agent replays only when its timeline is imported
-(`agent-manager.ts:6453`) or when reconciling appends rows; an unchanged reconcile returns first
-(`agent-manager.ts:3243`). Interleaving: Pi hides a legacy bridge child (the native subagent links
-mapper) or a managed subagent's row, the daemon restarts, the parent lists the child again. The
-model keeps hides durable.
-
-**D. Replay hides a child that a later remove re-listed.** (#46) `applyHistory` applies every hide but
-skips everything else for children the parent holds (`store.ts:176`). History hide, remove, upsert
-lists the child live, but after a restart the replay applies only the hide. Minor: Pi's mappers
-emit hides and upserts, not removes.
+**C. Hidden provider subagents came back after a daemon restart.** (#46, fixed) Hides now live on
+child timeline records, so listing stays hidden even when history replay is skipped as unchanged.
+History applies hide, remove and upsert in order, allowing a later upsert to list a removed child.
+The model retains only the remaining optional `listed-extra-after-subEvent` disagreement.
 
 **E. A second autonomous run took the turn from Stop.** (#47, fixed) An autonomous restart
 advanced the admission epoch even when it continued an interrupted turn. Stop then skipped abort

@@ -1,16 +1,6 @@
 [
   {
     "adapter": "subagents",
-    "rule": "listed-extra-after-restart",
-    "issue": "#46"
-  },
-  {
-    "adapter": "subagents",
-    "rule": "listed-missing-after-replay",
-    "issue": "#46"
-  },
-  {
-    "adapter": "subagents",
     "rule": "listed-extra-after-subEvent",
     "issue": "#46",
     "optional": true

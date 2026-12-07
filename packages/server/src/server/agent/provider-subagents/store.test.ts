@@ -76,6 +76,32 @@ describe("ProviderSubagentStore", () => {
     expect(await subagents.list("parent-b")).toHaveLength(1);
   });
 
+  test("keeps hidden children hidden after rebuilding the store", async () => {
+    const timeline = new AgentTimeline();
+    const subagents = new ProviderSubagentStore(timeline);
+    await subagents.apply("parent-a", "pi", { type: "upsert", id: "child-1" });
+    await subagents.apply("parent-a", "pi", { type: "hide", id: "child-1" });
+
+    const restarted = new ProviderSubagentStore(timeline);
+    expect(await restarted.list("parent-a")).toEqual([]);
+  });
+
+  test("replays provider child visibility events in order", async () => {
+    const timeline = new AgentTimeline();
+    const subagents = new ProviderSubagentStore(timeline);
+    await subagents.apply("parent-a", "pi", { type: "upsert", id: "child-1" });
+
+    await subagents.applyHistory("parent-a", [
+      { provider: "pi", event: { type: "hide", id: "child-1" } },
+      { provider: "pi", event: { type: "remove", id: "child-1" } },
+      { provider: "pi", event: { type: "upsert", id: "child-1", title: "Listed again" } },
+    ]);
+
+    expect(await subagents.list("parent-a")).toMatchObject([
+      { id: "child-1", title: "Listed again" },
+    ]);
+  });
+
   test("limits oversized provider child tool output before storage", async () => {
     const subagents = new ProviderSubagentStore(new AgentTimeline());
     const output = "x".repeat(70 * 1024);

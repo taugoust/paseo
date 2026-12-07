@@ -123,34 +123,34 @@
   {
     "id": "remove-keeps-hide",
     "file": "packages/server/src/server/agent/provider-subagents/store.ts",
-    "find": "      this.hidden.get(parentAgentId)?.delete(event.id);\n",
-    "replace": "",
+    "find": "      if (!(await this.timeline.removeChild(scope))) return null;",
+    "replace": "      if (!(await this.timeline.removeChild(scope))) return null;\n      await this.timeline.setChildHidden(scope, true);",
     "adapters": ["subagents"],
     "why": "A child the provider removed and then reported again stays invisible to the user."
   },
   {
     "id": "remove-unheld-keeps-hide",
     "file": "packages/server/src/server/agent/provider-subagents/store.ts",
-    "find": "      this.hidden.get(parentAgentId)?.delete(event.id);\n      if (!(await this.timeline.removeChild(scope))) return null;",
-    "replace": "      if (!(await this.timeline.removeChild(scope))) return null;\n      this.hidden.get(parentAgentId)?.delete(event.id);",
+    "find": "      if (!(await this.timeline.removeChild(scope))) return null;",
+    "replace": "      if (!(await this.timeline.removeChild(scope))) {\n        await this.timeline.setChildHidden(scope, false);\n        return null;\n      }",
     "adapters": ["subagents"],
-    "why": "Removing a hidden child that has no descriptor yet keeps the hide, so the child stays invisible when the provider reports it later.",
-    "missed": "removeChild returns true for a child without a descriptor too, so the moved line still runs; the order matters only for a retired child, and the model has no rewind that retires one."
+    "why": "Removing a retired hidden child must leave its durable hide untouched.",
+    "missed": "The provider-subagent model does not include rewound child retirement."
   },
   {
     "id": "list-ignores-hide",
     "file": "packages/server/src/server/agent/provider-subagents/store.ts",
-    "find": "!child.retired && child.descriptor && !this.isHidden(parentAgentId, child.subagentId)",
+    "find": "!child.retired && !child.hidden && child.descriptor",
     "replace": "!child.retired && child.descriptor",
     "adapters": ["subagents"],
     "why": "A child the provider hid is listed again as soon as it reports anything."
   },
   {
-    "id": "replay-skips-hides",
+    "id": "replay-skips-removes",
     "file": "packages/server/src/server/agent/provider-subagents/store.ts",
-    "find": "if (held.has(event.id) && event.type !== \"hide\") continue;",
-    "replace": "if (held.has(event.id)) continue;",
+    "find": "        if (event.type !== \"remove\") continue;\n        held.delete(event.id);",
+    "replace": "        if (event.type !== \"remove\") continue;\n        if (!held.has(event.id)) held.delete(event.id);",
     "adapters": ["subagents"],
-    "why": "After a daemon restart, reading the history no longer hides the children the provider hid, so they come back for good."
+    "why": "History replay must let a provider remove a stored child before a later upsert lists it again."
   }
 ]

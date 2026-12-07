@@ -307,6 +307,10 @@ export class AgentTimeline {
     });
   }
 
+  setChildHidden(scope: TimelineScope, hidden: boolean): Promise<void> {
+    return this.run(scope, () => this.backendFor(scope).setChildHidden(scope, hidden));
+  }
+
   /** Appends to a child's history, creating the child when absent. A retired child resolves null. */
   recordChildEntries(
     scope: TimelineScope,

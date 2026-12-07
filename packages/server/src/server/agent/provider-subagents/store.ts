@@ -82,25 +82,6 @@ function stickyField<T>(next: T | undefined, previous: T | null | undefined): T 
 export class ProviderSubagentStore {
   constructor(private readonly timeline: AgentTimeline) {}
 
-  /**
-   * Children a provider hid. A hidden child keeps its history but is not listed, and a later
-   * upsert does not list it again. Cleared when the parent is deleted.
-   */
-  private readonly hidden = new Map<string, Set<string>>();
-
-  private hiddenChildren(parentAgentId: string): Set<string> {
-    let children = this.hidden.get(parentAgentId);
-    if (!children) {
-      children = new Set();
-      this.hidden.set(parentAgentId, children);
-    }
-    return children;
-  }
-
-  private isHidden(parentAgentId: string, subagentId: string): boolean {
-    return this.hidden.get(parentAgentId)?.has(subagentId) === true;
-  }
-
   /** Resolves null when the event belongs to a retired child; nothing is recorded. */
   async apply(
     parentAgentId: string,
@@ -109,13 +90,12 @@ export class ProviderSubagentStore {
   ): Promise<ProviderSubagentStoreEvent | null> {
     const scope = childScope(parentAgentId, event.id);
     if (event.type === "remove") {
-      this.hidden.get(parentAgentId)?.delete(event.id);
       if (!(await this.timeline.removeChild(scope))) return null;
       return { type: "remove", parentAgentId, subagentId: event.id };
     }
 
     if (event.type === "hide") {
-      this.hiddenChildren(parentAgentId).add(event.id);
+      await this.timeline.setChildHidden(scope, true);
       return { type: "remove", parentAgentId, subagentId: event.id };
     }
 
@@ -153,9 +133,10 @@ export class ProviderSubagentStore {
       };
     });
     if (!subagent) return null;
-    if (this.isHidden(parentAgentId, event.id)) {
-      return { type: "remove", parentAgentId, subagentId: event.id };
-    }
+    const child = (await this.timeline.listChildren(parentAgentId)).find(
+      (candidate) => candidate.subagentId === event.id,
+    );
+    if (child?.hidden) return { type: "remove", parentAgentId, subagentId: event.id };
     return { type: "upsert", subagent };
   }
 
@@ -172,8 +153,14 @@ export class ProviderSubagentStore {
     );
     const updates: ProviderSubagentStoreEvent[] = [];
     for (const { provider, event } of events) {
-      // Hides live only in memory, so a history read restores them even for held children.
-      if (held.has(event.id) && event.type !== "hide") continue;
+      if (held.has(event.id)) {
+        if (event.type === "hide") {
+          const update = await this.apply(parentAgentId, provider, event);
+          if (update) updates.push(update);
+        }
+        if (event.type !== "remove") continue;
+        held.delete(event.id);
+      }
       const update = await this.apply(parentAgentId, provider, event);
       if (update) updates.push(update);
     }
@@ -184,9 +171,7 @@ export class ProviderSubagentStore {
   async list(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
     return (await this.timeline.listChildren(parentAgentId))
       .flatMap((child) =>
-        !child.retired && child.descriptor && !this.isHidden(parentAgentId, child.subagentId)
-          ? [child.descriptor]
-          : [],
+        !child.retired && !child.hidden && child.descriptor ? [child.descriptor] : [],
       )
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
@@ -206,7 +191,6 @@ export class ProviderSubagentStore {
   /** Deletes the parent's history and every child's, retired children included. */
   async deleteParent(parentAgentId: string): Promise<ProviderSubagentStoreEvent[]> {
     const listed = await this.list(parentAgentId);
-    this.hidden.delete(parentAgentId);
     await this.timeline.delete({ agentId: parentAgentId });
     return listed.map((child) => ({ type: "remove", parentAgentId, subagentId: child.id }));
   }
