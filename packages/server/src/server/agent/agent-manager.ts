@@ -3879,6 +3879,26 @@ export class AgentManager {
     }
   }
 
+  /**
+   * Hides a finished provider subagent, which is a row in its parent's timeline rather than an
+   * agent, so archiving it by id has nothing else to archive (#77). Running ones stay.
+   */
+  async hideProviderSubagent(subagentId: string): Promise<boolean> {
+    for (const agent of this.agents.values()) {
+      if (agent.internal) continue;
+      if (this.runningProviderSubagents.get(agent.id)?.has(subagentId)) continue;
+      const child = await this.providerSubagents.get(agent.id, subagentId);
+      if (!child) continue;
+      const event = await this.providerSubagents.apply(agent.id, child.provider, {
+        type: "hide",
+        id: subagentId,
+      });
+      if (event) this.publishProviderSubagent(event);
+      return true;
+    }
+    return false;
+  }
+
   async archiveAgent(agentId: string, archivedAt?: string): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, archivedAt, () =>
       this.archiveAgentUnlocked(agentId, archivedAt),
