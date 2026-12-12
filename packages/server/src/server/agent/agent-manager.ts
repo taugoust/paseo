@@ -6310,8 +6310,6 @@ export class AgentManager {
     cause: RunCancellationCause,
     request: RunInterrupt,
   ): Promise<void> {
-    // Start the provider interrupt first so its deadline can report refusal before our outer bound.
-    await Promise.resolve();
     if (cause === "replace") {
       await Promise.race([run.settledPromise, request.promise]);
       if (!run.settled && request.status === "acknowledged") {
@@ -6449,9 +6447,9 @@ export class AgentManager {
       if (forcePromise) return forcePromise;
     }
 
-    const forceCompletion = stopEntry.forceStarted.then(async () => {
-      if (stopEntry.forcePromise) await stopEntry.forcePromise;
-    });
+    const forceCompletion = stopEntry.forceStarted.then(
+      () => stopEntry.forcePromise ?? Promise.resolve(),
+    );
     return Promise.race([Promise.resolve().then(() => session.interrupt()), forceCompletion]);
   }
 
