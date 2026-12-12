@@ -326,6 +326,7 @@ interface RunInterrupt {
   status: "pending" | "acknowledged" | "failed";
   error?: unknown;
   timedOut?: boolean;
+  startForce?: () => Promise<void> | null;
   promise: Promise<void>;
 }
 
@@ -6159,13 +6160,16 @@ export class AgentManager {
           }
         : undefined;
 
-    const cancellation = this.runForegroundMutation(agentId, () => {
+    const cancelNow = () => {
       const target = this.requireSessionAgent(agentId);
       if (target.pendingTurnClaim === "replacement") {
         target.pendingTurnClaim = null;
       }
       return this.cancelAgentRunNow({ agentId, cause, stopEntry });
-    });
+    };
+    // Stop must bypass a replacement holding the foreground lane.
+    const cancellation =
+      cause === "stop" ? cancelNow() : this.runForegroundMutation(agentId, cancelNow);
     if (stopEntry) {
       stopEntry.resultPromise = cancellation;
       this.activeStopCancellations.set(agentId, stopEntry);
@@ -6254,7 +6258,11 @@ export class AgentManager {
     stopEntry?: ActiveStopCancellation,
   ): RunInterrupt {
     const existing = this.runInterrupts.get(run.settledPromise);
-    if (existing && existing.status !== "failed") return existing;
+    if (existing && existing.status !== "failed") {
+      if (stopEntry) this.configureRunForceInterrupt(agentId, agent, existing, stopEntry);
+      if (stopEntry?.forceRequested) existing.startForce?.();
+      return existing;
+    }
 
     const request: RunInterrupt = {
       token: run.token,
@@ -6267,13 +6275,12 @@ export class AgentManager {
         // A terminal event may have won before this microtask ran. Never dispatch
         // the old token's interrupt against a newer admitted run.
         if (!run.settled && this.runs.getRun(agentId)?.token === request.token) {
-          const outcome = await this.interruptSession({
+          await this.interruptSession({
             session: agent.session,
             agentId,
             stopEntry,
+            request,
           });
-          request.timedOut = outcome.timedOut;
-          if (!outcome.acknowledged) throw new Error("Session interrupt was not acknowledged");
         }
         return undefined;
       })
@@ -6303,6 +6310,8 @@ export class AgentManager {
     cause: RunCancellationCause,
     request: RunInterrupt,
   ): Promise<void> {
+    // Start the provider interrupt first so its deadline can report refusal before our outer bound.
+    await Promise.resolve();
     if (cause === "replace") {
       await Promise.race([run.settledPromise, request.promise]);
       if (!run.settled && request.status === "acknowledged") {
@@ -6318,11 +6327,19 @@ export class AgentManager {
         }
       }
     } else {
-      await this.waitWithTimeout({
+      const waited = await this.waitWithTimeout({
         operation: Promise.race([run.settledPromise, request.promise]),
-        // Let interruptSession publish a refusal at its own deadline before this outer bound.
-        timeoutMs: this.rescueTimeouts.interruptSessionMs + 1,
+        timeoutMs: this.rescueTimeouts.interruptSessionMs,
       });
+      if (
+        waited === "timed_out" &&
+        cause === "stop" &&
+        !run.settled &&
+        request.status === "pending"
+      ) {
+        request.timedOut = true;
+        request.error = new Error("Session interrupt timed out");
+      }
       if (!run.settled && request.status === "acknowledged") {
         await this.waitWithTimeout({
           operation: run.settledPromise,
@@ -6396,87 +6413,46 @@ export class AgentManager {
     }
   }
 
-  private async interruptSession({
+  private configureRunForceInterrupt(
+    agentId: string,
+    agent: ActiveManagedAgent,
+    request: RunInterrupt,
+    stopEntry: ActiveStopCancellation,
+  ): void {
+    if (typeof agent.session.forceInterrupt !== "function") return;
+    const startForce = () => {
+      stopEntry.forcePromise ??= this.forceInterruptSession(agent.session, agentId);
+      stopEntry.notifyForceStarted();
+      return stopEntry.forcePromise;
+    };
+    stopEntry.startForce = startForce;
+    request.startForce = startForce;
+  }
+
+  private interruptSession({
     session,
     agentId,
     stopEntry,
+    request,
   }: {
     session: AgentSession;
     agentId: string;
     stopEntry?: ActiveStopCancellation;
-  }): Promise<{ acknowledged: boolean; timedOut: boolean }> {
-    const startForce = () => {
-      if (!stopEntry || typeof session.forceInterrupt !== "function") return null;
-      stopEntry.forcePromise ??= this.forceInterruptSession(session, agentId);
-      stopEntry.notifyForceStarted();
-      return stopEntry.forcePromise;
-    };
-    if (stopEntry) {
-      stopEntry.startForce = startForce;
-      if (stopEntry.forceRequested) {
-        const forcePromise = startForce();
-        if (forcePromise) {
-          try {
-            await forcePromise;
-            return { acknowledged: true, timedOut: false };
-          } catch {
-            return { acknowledged: false, timedOut: false };
-          } finally {
-            stopEntry.startForce = null;
-          }
-        }
-      }
+    request: RunInterrupt;
+  }): Promise<void> {
+    if (!stopEntry) return Promise.resolve().then(() => session.interrupt());
+
+    const agent = this.requireSessionAgent(agentId);
+    this.configureRunForceInterrupt(agentId, agent, request, stopEntry);
+    if (stopEntry.forceRequested) {
+      const forcePromise = stopEntry.startForce?.();
+      if (forcePromise) return forcePromise;
     }
 
-    try {
-      const interruptPromise = session.interrupt();
-      const result = await this.waitWithTimeout({
-        operation: stopEntry
-          ? Promise.race([interruptPromise, stopEntry.forceStarted])
-          : interruptPromise,
-        timeoutMs: this.rescueTimeouts.interruptSessionMs,
-        onLateError: (error) => {
-          this.logger.warn(
-            { err: error, agentId },
-            "Session interrupt failed after timeout during cancel",
-          );
-        },
-      });
-
-      if (stopEntry?.forcePromise) {
-        void interruptPromise.catch(() => undefined);
-        try {
-          await stopEntry.forcePromise;
-          return { acknowledged: true, timedOut: false };
-        } catch {
-          return { acknowledged: false, timedOut: false };
-        }
-      }
-
-      if (result === "timed_out") {
-        this.logger.warn(
-          { agentId, timeoutMs: this.rescueTimeouts.interruptSessionMs },
-          "Timed out interrupting session during cancel",
-        );
-        return { acknowledged: false, timedOut: true };
-      }
-      return { acknowledged: true, timedOut: false };
-    } catch (error) {
-      if (stopEntry?.forcePromise) {
-        try {
-          await stopEntry.forcePromise;
-          return { acknowledged: true, timedOut: false };
-        } catch {
-          return { acknowledged: false, timedOut: false };
-        }
-      }
-      this.logger.error({ err: error, agentId }, "Failed to interrupt session");
-      return { acknowledged: false, timedOut: false };
-    } finally {
-      if (stopEntry) {
-        stopEntry.startForce = null;
-      }
-    }
+    const forceCompletion = stopEntry.forceStarted.then(async () => {
+      if (stopEntry.forcePromise) await stopEntry.forcePromise;
+    });
+    return Promise.race([Promise.resolve().then(() => session.interrupt()), forceCompletion]);
   }
 
   private async forceInterruptSession(session: AgentSession, agentId: string): Promise<void> {

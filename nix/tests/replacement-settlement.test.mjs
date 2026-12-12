@@ -26,6 +26,7 @@ function fixture(provider, interruption = Promise.resolve()) {
     id: "agent",
     provider,
     lifecycle: "running",
+    pendingPermissions: new Map(),
     session: {
       interrupt: () => {
         interrupts++;
