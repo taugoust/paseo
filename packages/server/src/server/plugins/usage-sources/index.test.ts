@@ -3174,7 +3174,7 @@ test("observeUsage keeps updating windows during transient backoff and sustained
         kind: "session",
         provider: "claude",
         model: undefined,
-        env: { HOME: "/work" },
+        env: { HOME: "/work", PASEO_AGENT_ID: "claude-agent" },
         launch: undefined,
         offline: true,
       },
