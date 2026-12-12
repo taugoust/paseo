@@ -181,7 +181,7 @@ import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
-const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
+const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
 const FORCE_INTERRUPT_MIN_ELAPSED_MS = 2_000;
 const FORCE_INTERRUPT_RESCUE_TIMEOUT_MS = 10_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
