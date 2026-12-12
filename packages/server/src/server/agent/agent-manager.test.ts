@@ -19112,7 +19112,10 @@ test("late cancelAgentRun after a timed-out Stop escalates to session.forceInter
     const draining = drainAsyncGenerator(manager.streamAgent(created.id, "hang"));
     await manager.waitForAgentRunStart(created.id);
 
-    await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "refused" });
+    await expect(manager.cancelAgentRun(created.id)).resolves.toMatchObject({
+      status: "refused",
+      error: expect.any(Error),
+    });
     await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "settled" });
     await draining;
     expect(interruptCalls).toEqual(["interrupt", "forceInterrupt"]);

@@ -54,7 +54,10 @@ async function createPlugin(id: string, source: string): Promise<string> {
 
 function createStore(
   home: string,
-  plugins: Record<string, { source: "directory"; path: string; enabled?: boolean }> = {},
+  plugins: Record<
+    string,
+    { source: "directory"; path: string; enabled?: boolean; required?: boolean }
+  > = {},
 ): DaemonConfigStore {
   return new DaemonConfigStore(home, {
     mcp: { injectIntoAgents: true },
@@ -71,7 +74,10 @@ function createStore(
 
 function createService(
   home: string,
-  plugins: Record<string, { source: "directory"; path: string; enabled?: boolean }> = {},
+  plugins: Record<
+    string,
+    { source: "directory"; path: string; enabled?: boolean; required?: boolean }
+  > = {},
   dependencies: ConstructorParameters<typeof PluginService>[3] = {},
 ): PluginService {
   return bindTestSessionHost(
@@ -2345,6 +2351,68 @@ export default function contribute() {
 });
 
 describe("PluginService required plugin concurrency", () => {
+  it("holds launch until an enabled required plugin finishes starting", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-start-gate-"));
+    roots.push(home);
+    const paused = createPausedRuntime();
+    const service = createService(
+      home,
+      { guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true } },
+      { runtime: paused.runtime },
+    );
+    const request = {
+      agentId: "ag_1",
+      provider: "claude",
+      cwd: home,
+      prompt: "hi",
+    };
+
+    const startup = service.start();
+    await paused.started;
+    let launchSettled = false;
+    const launch = service.openSession(request).finally(() => {
+      launchSettled = true;
+    });
+    await Promise.resolve();
+    expect(launchSettled).toBe(false);
+
+    paused.releaseStart();
+    await startup;
+    await launch;
+    expect(launchSettled).toBe(true);
+    await service.stopAllPlugins();
+  });
+
+  it("fails a launch and triggers fatal handling when a required plugin fails startup", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-start-fail-"));
+    roots.push(home);
+    const gated = createGatedRuntime();
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+    const service = createService(
+      home,
+      { guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true } },
+      {
+        runtime: gated.runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      },
+    );
+    const request = {
+      agentId: "ag_1",
+      provider: "claude",
+      cwd: home,
+      prompt: "hi",
+    };
+
+    const startup = service.start();
+    await vi.waitFor(() => expect(gated.begun).toContain("guard"));
+    const launch = service.openSession(request);
+    gated.fail("guard", new Error("startup failed"));
+
+    await expect(startup).rejects.toThrow(/Required plugin failed to start: guard/);
+    await expect(launch).rejects.toThrow(/Required plugin failed to start: guard/);
+    expect(failures).toEqual([{ pluginId: "guard", reason: "startup failed" }]);
+  });
+
   it("blocks before and openSession while a required plugin reloads, and fails closed if reload fails", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-req-reload-gate-"));
     roots.push(home);

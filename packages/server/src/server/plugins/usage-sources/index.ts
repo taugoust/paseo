@@ -75,6 +75,7 @@ const DiscoveredAccountSchema = z.object({
   label: z.string().optional(),
   harness: z.string().min(1).optional(),
   provider: z.string().min(1).optional(),
+  sessionOnly: z.boolean().optional(),
   input: z.json(),
   report: UsageReportSchema.optional(),
 });

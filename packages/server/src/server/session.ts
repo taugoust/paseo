@@ -3180,6 +3180,7 @@ export class Session {
             entries: runtime.getLogs(msg.pluginId),
           },
         });
+        return undefined;
       });
     }
     if (msg.type === "plugin.reload.request") {

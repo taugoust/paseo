@@ -358,9 +358,16 @@ export class PluginService {
     try {
       await this.waitUntilStarted();
       return true;
-    } catch {
+    } catch (error) {
+      if (this.requiredFailureReported || this.hasEnabledRequiredPlugins()) throw error;
       return false;
     }
+  }
+
+  private hasEnabledRequiredPlugins(): boolean {
+    return Object.values(this.configStore.get().plugins ?? {}).some(
+      (source) => source.enabled !== false && source.required === true,
+    );
   }
 
   private async startPlugins(): Promise<void> {
@@ -378,6 +385,7 @@ export class PluginService {
           : "paseo plugin unrequire <id> --offline";
       const message = `Required plugin${enabledRequired.length === 1 ? "" : "s"} failed to start because plugins are disabled: ${list}. Enable plugins with "paseo daemon config set pluginsEnabled true", or clear the required flag with "${recovery}" or in config.json.`;
       this.logger.fatal({ requiredPlugins: enabledRequired }, message);
+      this.reportRequiredPluginFailure(enabledRequired[0]!, message);
       throw new Error(message);
     }
     await this.builtinPlugins.load(async (plugin) => {
@@ -418,6 +426,10 @@ export class PluginService {
               : "paseo plugin unrequire <id> --offline";
           const message = `Required plugin${failed.length === 1 ? "" : "s"} failed to start: ${details}. Fix the plugin, or clear the required flag with "${recovery}" or in config.json.`;
           this.logger.fatal({ failedPlugins: failed }, message);
+          this.reportRequiredPluginFailure(
+            failed[0]!,
+            this.errors.get(failed[0]!) ?? "Required plugin did not start",
+          );
           await this.stopAllPlugins().catch(() => undefined);
           throw new Error(message);
         }
@@ -783,7 +795,6 @@ export class PluginService {
   }
 
   async disablePlugin(pluginId: string): Promise<PluginListItem> {
-    await this.waitUntilStarted();
     const operation = {
       kind: "disable",
       completion: this.patchSource(pluginId, (source) => {
@@ -808,7 +819,6 @@ export class PluginService {
   }
 
   async removePlugin(pluginId: string): Promise<void> {
-    await this.waitUntilStarted();
     this.requireSource(pluginId);
     const operation = { kind: "remove", completion: this.removeSource(pluginId) } as const;
     this.pendingOperations.set(pluginId, operation);
@@ -1203,6 +1213,9 @@ export class PluginService {
   }
 
   private async waitForRequiredPluginsReady(): Promise<void> {
+    if (this.hasEnabledRequiredPlugins() || this.requiredFailureReported) {
+      await this.waitUntilStarted();
+    }
     while (this.requiredRestarts.size > 0) await Promise.all(this.requiredRestarts);
     if (this.requiredFailureReported) {
       throw new Error("A required plugin failed; daemon is shutting down");

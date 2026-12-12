@@ -306,16 +306,8 @@ function ButtonControl({ view }: { view: ButtonView }) {
   );
   const headerStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) =>
-      composer
-        ? [
-            composerPillStyles.body,
-            styles.button,
-            { justifyContent: "center" as const },
-            (hovered || pressed || entry.open) && styles.active,
-            disabled && styles.disabled,
-          ]
-        : headerButtonStyle(props.layout.compact, { hovered, pressed, open: entry.open }, disabled),
-    [composer, disabled, entry.open, props.layout.compact],
+      headerButtonStyle(props.layout.compact, { hovered, pressed, open: entry.open }, disabled),
+    [disabled, entry.open, props.layout.compact],
   );
   const accessibilityState = useMemo(
     () => ({ busy: entry.pending, disabled }),
