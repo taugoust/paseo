@@ -137,6 +137,7 @@ import {
 } from "./tool-call-mapper.js";
 
 import { createIndependentPiSession, hasIndependentHistory } from "./independent-session.js";
+import { assertNotHarnessWorker } from "./harness-worker.js";
 
 const PI_PROVIDER = "pi";
 const PI_SECURITY_MODES: AgentMode[] = [
@@ -3568,6 +3569,7 @@ export class PiRpcAgentClient implements AgentClient {
     const resumeConfig = buildResumeConfig(persistenceMetadata, overrides, this.provider);
     const independent = this.resumeIndependentHistory(handle, resumeConfig.config, launchContext);
     if (independent) return independent;
+    await assertNotHarnessWorker(sessionFile, options);
     const processCwd = await resolveResumeProcessCwd(resumeConfig.cwd, options?.purpose);
 
     const providerOptions = PiProviderOptionsSchema.parse(
