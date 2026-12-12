@@ -96,6 +96,8 @@ import {
   type PiExtensionEventOutput,
 } from "./extensions/index.js";
 import { NATIVE_SUBAGENTS_PREFIX } from "./extensions/pi-subagents/native-subagent-links.js";
+import { parsePiBackgroundWorkSnapshot } from "./background-work.js";
+import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 import {
   isRecord,
   optionalString,
@@ -1337,6 +1339,7 @@ export class PiRpcAgentSession implements AgentSession {
   private promptPreflight: { turnId: string; sawCustomMessage: boolean } | null = null;
   private readonly pendingPromptResults = new Map<string, boolean>();
   private readonly pendingSteerSubmissions: PiPendingSteerSubmission[] = [];
+  private backgroundWorkItems: AgentBackgroundWorkInput[] | null = null;
   currentLeafOverrideId: string | null | undefined;
   private readonly treeUserEntriesById = new Map<string, PiCapturedEntry>();
   private readonly pendingExtensionResults = new Map<string, PendingExtensionResult>();
@@ -2121,6 +2124,7 @@ export class PiRpcAgentSession implements AgentSession {
       return;
     }
     this.closed = true;
+    this.clearBackgroundWork();
     // Closing the bridge controller must not deny a still-usable terminal UI.
     // Dismiss only this server's cards; socket detachment lets Pi fall back locally.
     for (const requestId of this.pendingExtensionUiRequests.keys()) {
@@ -2638,15 +2642,8 @@ export class PiRpcAgentSession implements AgentSession {
     event: Extract<PiRuntimeEvent, { type: "extension_ui_request" }>,
   ): void {
     const message = optionalString(event.message);
-    if (event.method === "paseo_native_subagents") {
-      if (!message?.startsWith(NATIVE_SUBAGENTS_PREFIX)) return;
-      this.emitExtensionOutput(this.extensionHost.mapRuntimeNotification(message));
-      return;
-    }
-    if (event.method === "notify" && message) {
-      this.handleExtensionNotification(event, message);
-      return;
-    }
+    if (message && this.handleExtensionUiNotification(event, message)) return;
+    if (event.method === "paseo_background_work") return;
 
     const mapped = this.extensionHost.mapDialog(event, this.provider);
     if (mapped?.type === "response") {
@@ -2728,6 +2725,46 @@ export class PiRpcAgentSession implements AgentSession {
     });
   }
 
+  private handleExtensionUiNotification(
+    event: Extract<PiRuntimeEvent, { type: "extension_ui_request" }>,
+    message: string,
+  ): boolean {
+    if (event.method === "paseo_background_work") {
+      if (message.startsWith("PI_BACKGROUND_WORK_V1:")) this.handleBackgroundWorkSnapshot(message);
+      return true;
+    }
+    if (message.startsWith("PI_BACKGROUND_WORK_V1:")) return true;
+    if (event.method === "paseo_native_subagents") {
+      if (message.startsWith(NATIVE_SUBAGENTS_PREFIX))
+        this.emitExtensionOutput(this.extensionHost.mapRuntimeNotification(message));
+      return true;
+    }
+    if (event.method === "notify") {
+      this.handleExtensionNotification(event, message);
+      return true;
+    }
+    return false;
+  }
+
+  private handleBackgroundWorkSnapshot(message: string): void {
+    if (this.closed || this.runtimeExit !== null) return;
+    // The bridge fences async reads by runtime epoch. `get_pi_features` also reports an epoch,
+    // but that optional RPC is not a background-work authority and pinning the first value would
+    // reject valid reconnect snapshots after the bridge rotates its epoch.
+    const snapshot = parsePiBackgroundWorkSnapshot(message, this.state.sessionId);
+    if (!snapshot || JSON.stringify(this.backgroundWorkItems) === JSON.stringify(snapshot.items))
+      return;
+    this.backgroundWorkItems = snapshot.items;
+    this.emit({ type: "background_work", provider: this.provider, items: snapshot.items });
+  }
+
+  private clearBackgroundWork(): void {
+    if (this.backgroundWorkItems === null) return;
+    const hadItems = this.backgroundWorkItems.length > 0;
+    this.backgroundWorkItems = null;
+    if (hadItems) this.publish({ type: "background_work", provider: this.provider, items: [] });
+  }
+
   private handleRuntimeEvent(event: PiRuntimeEvent): void {
     if (event.type === "extension_ui_cancel") {
       if (this.closed) return;
@@ -2795,6 +2832,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private handleProcessExit(error: string, stopped: boolean): void {
+    this.clearBackgroundWork();
     this.runtimeExit = stopped ? "stopped" : "unexpected";
     this.interruptingTurn = null;
     this.rejectAllExtensionResults(new Error(error));
