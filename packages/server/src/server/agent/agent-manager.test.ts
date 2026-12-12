@@ -1199,6 +1199,10 @@ test("batches synchronous provider_subagent timeline bursts into one write and k
       await expect
         .poll(async () => (await manager.listProviderSubagents(agent.id))[0]?.status)
         .toBe("completed");
+      // A finished provider subagent can be archived by its id (#77).
+      expect(await manager.hideProviderSubagent("worker-1")).toBe(true);
+      expect(await manager.listProviderSubagents(agent.id)).toEqual([]);
+      expect(await manager.hideProviderSubagent("missing-call")).toBe(false);
     } finally {
       unsubscribe();
     }

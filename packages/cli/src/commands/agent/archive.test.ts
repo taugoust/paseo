@@ -138,6 +138,13 @@ describe("unlisted agent resolution", () => {
     expect(client.fetchAgentsCallCount).toBe(0);
   });
 
+  it("archives a provider subagent by its exact tool call id (#77)", async () => {
+    const client = new FakeAgentClient([], []);
+    const result = await archiveAgent("toolu_failed_call", {}, async () => client);
+    expect(result.data).toMatchObject({ agentId: "toolu_failed_call", status: "archived" });
+    expect(client.archived).toEqual(["toolu_failed_call"]);
+  });
+
   it("throws AGENT_NOT_FOUND when missing and propagates lookup errors", async () => {
     await expect(
       archiveAgent(unlistedId, {}, async () => new FakeAgentClient([], [])),

@@ -74,6 +74,19 @@ export async function archiveAgent(
   try {
     const agent = await resolveAgentEntry(client, agentIdArg);
     if (!agent) {
+      // A provider subagent (a tool call id, not an agent UUID) has no agent entry. The daemon
+      // hides it when given its exact id.
+      const exact = agentIdArg.trim();
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(exact);
+      const hidden = uuid ? undefined : await client.archiveAgent(exact).catch(() => undefined);
+      if (hidden) {
+        await client.close();
+        return {
+          type: "single",
+          data: { agentId: exact, status: "archived", archivedAt: hidden.archivedAt },
+          schema: archiveSchema,
+        };
+      }
       const error: CommandError = {
         code: "AGENT_NOT_FOUND",
         message: `Agent not found: ${agentIdArg}`,

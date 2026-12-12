@@ -4257,6 +4257,19 @@ export class Session {
   private async handleArchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
 
+    // A provider subagent is not an agent. Archiving it hides it from its parent (#77).
+    if (
+      !this.agentManager.getAgent(agentId) &&
+      !(await this.agentStorage.get(agentId)) &&
+      (await this.agentManager.hideProviderSubagent(agentId))
+    ) {
+      this.emit({
+        type: "agent_archived",
+        payload: { agentId, archivedAt: new Date().toISOString(), requestId },
+      });
+      return;
+    }
+
     const { archivedAt } = await this.archiveAgentForClose(agentId);
 
     this.emit({
