@@ -272,6 +272,36 @@ test("permission modes refresh live state, fail closed, and verify explicit writ
   expect(await session.getAvailableModes()).toEqual([]);
 });
 
+test("puts the MCP server and tool on a live proxy call's timeline row", async () => {
+  const pi = new FakePi();
+  const session = await createClient(pi).createSession(
+    createConfig({ mcpServers: { test_mcp: { type: "stdio", command: "node" } } }),
+    { approveProjectResources: true },
+  );
+  onTestFinished(() => session.close());
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+
+  pi.latestSession().emit({
+    type: "tool_execution_start",
+    toolCallId: "tool-1",
+    toolName: "mcp",
+    args: { tool: "test_mcp_echo_ping" },
+  });
+
+  await vi.waitFor(() =>
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          name: "test_mcp.echo_ping",
+          mcp: { server: "test_mcp", tool: "echo_ping" },
+        }),
+      }),
+    ),
+  );
+});
+
 test("forwards launch-context env to the Pi process launch", async () => {
   const pi = new FakePi();
   const client = createClient(pi);

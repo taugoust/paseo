@@ -102,13 +102,15 @@ buildNpmPackage rec {
     # which only resolves with node_modules/.bin on PATH (npm run sets it).
     PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
 
-    # Rebuild only node-pty (native addon for terminal emulation). The sherpa
-    # speech runtime ships prebuilt platform packages and is copied into the
-    # daemon closure by scripts/trace-daemon.mjs.
-    npm rebuild node-pty
+    # Rebuild only node-pty (native addon for terminal emulation) in parallel with
+    # the workspace TypeScript build. The sherpa speech runtime ships prebuilt platform
+    # packages and is copied into the daemon closure by scripts/trace-daemon.mjs.
+    npm rebuild node-pty &
+    pty_pid=$!
 
     # Build all server packages in dependency order (defined in package.json)
     npm run build:server
+    wait "$pty_pid"
     # The web UI is its own derivation, rebuilt only when the app or its packages change.
     mkdir -p packages/server/dist/server
     cp -r ${webUi} packages/server/dist/server/web-ui

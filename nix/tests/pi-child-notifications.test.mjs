@@ -175,7 +175,10 @@ test("live agent snapshot projection clears badge attention only for exact manag
   const { agent } = await fixture(t);
   const session = Object.create(Session.prototype);
   session.agentStorage = { get: async () => null };
-  session.agentManager = { getAgentBackgroundWorkSummary: () => undefined };
+  session.agentManager = {
+    getAgentBackgroundWorkSummary: () => undefined,
+    getAgentWaitingOn: () => 0,
+  };
   const child = attentionSnapshot(agent.persistence.nativeHandle);
   const parent = attentionSnapshot(agent.persistence.nativeHandle, { id: "agent-parent" });
   const projectedChild = await session.enrichAgentPayload(child);
@@ -197,7 +200,11 @@ test("persisted agent list projection removes stale child badge without mutating
   const record = { id: agent.id, provider: "pi", internal: false, archivedAt: null };
   const payload = attentionSnapshot(agent.persistence.nativeHandle);
   session.agentDirectory = { list: async () => [payload] };
-  session.agentManager = { listAgents: () => [], getAgentBackgroundWorkSummary: () => undefined };
+  session.agentManager = {
+    listAgents: () => [],
+    getAgentBackgroundWorkSummary: () => undefined,
+    getAgentWaitingOn: () => 0,
+  };
   session.agentStorage = { list: async () => [record] };
   session.providerSnapshotManager = { listRegisteredProviderIds: () => new Set(["pi"]) };
   session.isProviderVisibleToClient = () => true;
