@@ -5,6 +5,7 @@ import type {
   AgentStreamEvent,
   AgentTimelineItem,
   ToolCallDetail,
+  McpToolIdentity,
 } from "../../agent-sdk-types.js";
 import type { MeasuredStep } from "../turn-metrics.js";
 import { piReplayedTurns } from "./metrics.js";
@@ -236,6 +237,7 @@ export class PiHistoryMapper {
             type: "tool_call",
             callId: this.resolveToolCallId(content.id, tracked),
             name: mapping?.name ?? tracked.toolName,
+            ...(mapping?.mcp ? { mcp: mapping.mcp } : {}),
             detail,
             ...(closed ?? { status: "running", error: null }),
           },
@@ -288,6 +290,7 @@ export class PiHistoryMapper {
         item: toToolResultTimelineItem({
           callId: resolvedToolCallId,
           name: mapping?.name ?? tracked.toolName,
+          mcp: mapping?.mcp,
           isError: Boolean(message.isError),
           detail,
           errorText: nativeToolErrorText(splitResult, tracked.toolName),
@@ -387,6 +390,7 @@ export interface PiHistoryReplay {
 function toToolResultTimelineItem(input: {
   callId: string;
   name: string;
+  mcp: McpToolIdentity | undefined;
   isError: boolean;
   detail: ToolCallDetail;
   errorText: string;
@@ -396,6 +400,7 @@ function toToolResultTimelineItem(input: {
       type: "tool_call",
       callId: input.callId,
       name: input.name,
+      ...(input.mcp ? { mcp: input.mcp } : {}),
       status: "failed",
       detail: input.detail,
       error: input.errorText,
@@ -405,6 +410,7 @@ function toToolResultTimelineItem(input: {
     type: "tool_call",
     callId: input.callId,
     name: input.name,
+    ...(input.mcp ? { mcp: input.mcp } : {}),
     status: "completed",
     detail: input.detail,
     error: null,

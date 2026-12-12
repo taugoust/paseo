@@ -10,7 +10,7 @@ import {
 import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
 import { buildGenericToolSections } from "@getpaseo/protocol/generic-tool-presentation";
 import {
   buildPaseoToolDetailSections,
@@ -58,6 +58,7 @@ function DetailSectionBody({
 
 interface ToolCallDetailsContentProps {
   toolName?: string;
+  mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
   errorText?: string;
   maxHeight?: number;
@@ -395,16 +396,18 @@ function PaseoDetailSection({ section }: { section: PaseoToolDetailSection }) {
 
 function buildPaseoUnknownSections(
   toolName: string | undefined,
+  mcp: McpToolIdentity | undefined,
   detail: UnknownDetail,
 ): ReactNode[] | null {
   if (!toolName) return null;
-  const sections = buildPaseoToolDetailSections(toolName, detail.input, detail.output);
+  const sections = buildPaseoToolDetailSections(toolName, detail.input, detail.output, mcp);
   if (!sections) return null;
   return sections.map((section) => <PaseoDetailSection key={section.title} section={section} />);
 }
 
 function buildDetailSections(
   toolName: string | undefined,
+  mcp: McpToolIdentity | undefined,
   detail: ToolCallDetail | undefined,
   diffLines: DiffLine[] | undefined,
   ds: DetailStyles,
@@ -457,7 +460,7 @@ function buildDetailSections(
   }
   if (detail.type === "unknown") {
     const sections =
-      buildPaseoUnknownSections(toolName, detail) ??
+      buildPaseoUnknownSections(toolName, mcp, detail) ??
       buildGenericToolSections(toolName ?? "", detail.input, detail.output).map((section) => (
         <PaseoDetailSection key={section.title} section={section} />
       ));
@@ -513,6 +516,7 @@ function LoadingSkeleton({ containerStyle }: { containerStyle: StyleProp<ViewSty
 
 export function ToolCallDetailsContent({
   toolName,
+  mcp,
   detail,
   errorText,
   maxHeight,
@@ -525,7 +529,7 @@ export function ToolCallDetailsContent({
   const ds = useDetailStyles(detail, fillAvailableHeight);
   const diffLines = useDiffLines(detail);
 
-  const sections: ReactNode[] = buildDetailSections(toolName, detail, diffLines, ds);
+  const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, diffLines, ds);
 
   if (errorText) {
     sections.push(<ErrorSection key="error" errorText={errorText} ds={ds} />);
