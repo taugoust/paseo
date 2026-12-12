@@ -2,7 +2,6 @@ import type { McpToolIdentity, ToolCallTimelineItem } from "./agent-types.js";
 import { buildPaseoToolDisplay } from "./paseo-tool-presentation/index.js";
 import { stripCwdPrefix } from "./path-utils.js";
 import { buildGenericToolDisplay, readableValue } from "./generic-tool-presentation.js";
-import { isSpeakToolName } from "./tool-name-normalization.js";
 
 export type ToolCallDisplayInput = Pick<
   ToolCallTimelineItem,
@@ -23,6 +22,15 @@ export interface ToolCallDisplayModel {
 interface DetailDisplay {
   displayName?: string;
   summary?: string;
+}
+
+function isSpeakToolName(name: string): boolean {
+  const tokens =
+    name
+      .trim()
+      .toLowerCase()
+      .match(/[a-z0-9]+/g) ?? [];
+  return tokens[tokens.length - 1] === "speak";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

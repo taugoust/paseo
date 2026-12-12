@@ -98,7 +98,7 @@ describe("shared tool-call display mapping", () => {
       },
     });
 
-    expect(display.errorText).toBe('{\n  "message": "boom"\n}');
+    expect(display.errorText).toBe("Message: boom");
   });
 
   it("labels terminal interaction rows without a summary when no command is available", () => {
