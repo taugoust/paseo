@@ -28,11 +28,7 @@ export function selectDaemonTarget(
   if (options.home !== undefined)
     return { kind: "instance", home: resolvePaseoHome({ PASEO_HOME: options.home }) };
   if (options.host !== undefined) return { kind: "endpoint", host: options.host };
-  if (env.PASEO_HOME && env.PASEO_HOST)
-    throw {
-      code: "TARGET_AMBIGUOUS",
-      message: "PASEO_HOME and PASEO_HOST are both set. Choose --home or --host explicitly.",
-    };
+  // PASEO_HOST picks the daemon. PASEO_HOME still names local state and credentials (#79).
   if (env.PASEO_HOST) return { kind: "endpoint", host: env.PASEO_HOST };
   return { kind: "instance", home: resolvePaseoHome({ PASEO_HOME: env.PASEO_HOME }) };
 }

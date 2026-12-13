@@ -222,14 +222,12 @@ for (const bug of planted) {
   const explained = verdict !== "caught" && verdict !== "error" && Boolean(bug.missed);
   const ok = verdict === "caught" ? !bug.missed : explained;
   results.push({ id: bug.id, verdict, ok, ...result });
-  const detail =
-    verdict === "caught"
-      ? result.unexpected.join(", ")
-      : verdict === "changed"
-        ? `only stale: ${result.stale.join(", ")}`
-        : verdict === "error"
-          ? result.error
-          : "";
+  const details = {
+    caught: () => result.unexpected.join(", "),
+    changed: () => `only stale: ${result.stale.join(", ")}`,
+    error: () => result.error,
+  };
+  const detail = details[verdict]?.() ?? "";
   const note = bug.missed && verdict !== "caught" ? ` (known blind spot: ${bug.missed})` : "";
   const stillListed = bug.missed && verdict === "caught" ? " (listed as missed, remove that)" : "";
   const took = result.seconds === undefined ? "" : ` (${result.seconds}s)`;
