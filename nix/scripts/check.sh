@@ -49,6 +49,7 @@ vitest() {
 
 pi_suites=(
   src/server/agent/providers/pi/agent.test.ts
+  src/server/agent/providers/pi/background-work.test.ts
   src/server/agent/providers/pi/cli-runtime.test.ts
   src/server/agent/providers/pi/tool-result-images.test.ts
   src/server/agent/providers/pi/usage-lifecycle.test.ts
@@ -75,6 +76,9 @@ pi_tests=(
   "Pi tool result"
   "tool images"
   "routes native subagent snapshots"
+  "background-work snapshots"
+  "empty background-work snapshots"
+  "clears background work when the Pi session closes"
   "streams Pi content blocks"
   "thinking interleaves"
   "cleans up Pi thinking"

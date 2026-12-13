@@ -1255,6 +1255,181 @@ describe("PiRpcAgentSession", () => {
     await session.close();
   });
 
+  test("forwards only current-session background-work snapshots and clears them on exit", async () => {
+    const { pi, session } = await createSession();
+    const emitted: AgentStreamEvent[] = [];
+    session.subscribe((event) => emitted.push(event));
+    const fakeSession = pi.latestSession();
+    const items = [
+      { id: "job-1", kind: "shell", description: "Build", command: "npm run build", canStop: true },
+      { id: "task-1", kind: "task", description: "Review (waiting for input)" },
+    ];
+    const nativeItems = [
+      { id: "job-1", kind: "shell", description: "Build", command: "npm run build" },
+      { id: "task-1", kind: "task", description: "Review (waiting for input)" },
+    ];
+    const message = (sessionId: string, snapshotItems: typeof items, runtimeEpoch = "runtime-1") =>
+      `PI_BACKGROUND_WORK_V1:${JSON.stringify({ sessionId, runtimeEpoch, items: snapshotItems })}`;
+
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "spoof",
+      method: "notify",
+      message: message("session-1", items),
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "stale",
+      method: "paseo_background_work",
+      message: message("stale-session", items),
+    });
+    expect(emitted.filter((event) => event.type === "background_work")).toEqual([]);
+
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "initial",
+      method: "paseo_background_work",
+      message: message(fakeSession.state.sessionId, items),
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "duplicate",
+      method: "paseo_background_work",
+      message: message(fakeSession.state.sessionId, items),
+    });
+    expect(emitted.filter((event) => event.type === "background_work")).toEqual([
+      { type: "background_work", provider: "pi", items: nativeItems },
+    ]);
+
+    await session.startTurn("hello");
+    const activeItems = [
+      { ...nativeItems[0]!, description: "Build still running" },
+      nativeItems[1]!,
+    ];
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "active-update",
+      method: "paseo_background_work",
+      message: message(fakeSession.state.sessionId, activeItems),
+    });
+    const reconnectedItems = [
+      { ...nativeItems[0]!, description: "Build after bridge reconnect" },
+      nativeItems[1]!,
+    ];
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "reconnected-update",
+      method: "paseo_background_work",
+      message: message(fakeSession.state.sessionId, reconnectedItems, "runtime-2"),
+    });
+    expect(emitted.filter((event) => event.type === "background_work")).toEqual([
+      { type: "background_work", provider: "pi", items: nativeItems },
+      { type: "background_work", provider: "pi", items: activeItems },
+      { type: "background_work", provider: "pi", items: reconnectedItems },
+    ]);
+    expect(emitted.filter((event) => event.type === "timeline")).toEqual([]);
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+
+    fakeSession.emit({ type: "process_exit", error: "closed" });
+    expect(emitted.findLast((event) => event.type === "background_work")).toEqual({
+      type: "background_work",
+      provider: "pi",
+      items: [],
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "late-after-exit",
+      method: "paseo_background_work",
+      message: message(fakeSession.state.sessionId, [
+        { id: "late-job", kind: "shell", description: "Must stay cleared" },
+      ]),
+    });
+    expect(emitted.findLast((event) => event.type === "background_work")).toEqual({
+      type: "background_work",
+      provider: "pi",
+      items: [],
+    });
+    await session.close();
+  });
+
+  test("accepts and deduplicates empty background-work snapshots", async () => {
+    const { pi, session } = await createSession();
+    const emitted: AgentStreamEvent[] = [];
+    session.subscribe((event) => emitted.push(event));
+    const fakeSession = pi.latestSession();
+    const snapshot = (items: Array<{ id: string; kind: string; description: string | null }>) =>
+      `PI_BACKGROUND_WORK_V1:${JSON.stringify({
+        sessionId: fakeSession.state.sessionId,
+        runtimeEpoch: "runtime-1",
+        items,
+      })}`;
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "initial",
+      method: "paseo_background_work",
+      message: snapshot([{ id: "job-1", kind: "shell", description: "Build" }]),
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "clear",
+      method: "paseo_background_work",
+      message: snapshot([]),
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "duplicate-clear",
+      method: "paseo_background_work",
+      message: snapshot([]),
+    });
+
+    expect(emitted.filter((event) => event.type === "background_work")).toEqual([
+      {
+        type: "background_work",
+        provider: "pi",
+        items: [{ id: "job-1", kind: "shell", description: "Build" }],
+      },
+      { type: "background_work", provider: "pi", items: [] },
+    ]);
+    await session.close();
+  });
+
+  test("clears background work when the Pi session closes", async () => {
+    const { pi, session } = await createSession();
+    const emitted: AgentStreamEvent[] = [];
+    session.subscribe((event) => emitted.push(event));
+    const fakeSession = pi.latestSession();
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "snapshot",
+      method: "paseo_background_work",
+      message: `PI_BACKGROUND_WORK_V1:${JSON.stringify({
+        sessionId: fakeSession.state.sessionId,
+        runtimeEpoch: "runtime-1",
+        items: [{ id: "task-1", kind: "task", description: "Implement" }],
+      })}`,
+    });
+
+    await session.close();
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "late-after-close",
+      method: "paseo_background_work",
+      message: `PI_BACKGROUND_WORK_V1:${JSON.stringify({
+        sessionId: fakeSession.state.sessionId,
+        runtimeEpoch: "runtime-2",
+        items: [{ id: "late-job", kind: "shell", description: "Must stay cleared" }],
+      })}`,
+    });
+    expect(emitted.filter((event) => event.type === "background_work")).toEqual([
+      {
+        type: "background_work",
+        provider: "pi",
+        items: [{ id: "task-1", kind: "task", description: "Implement" }],
+      },
+      { type: "background_work", provider: "pi", items: [] },
+    ]);
+  });
+
   test("routes native subagent snapshots only through the private extension UI method", async () => {
     const { pi, session, events } = await createSession();
     let mapped = 0;
