@@ -272,15 +272,17 @@ export class PiHistoryMapper {
     }
     const imageEvents: AgentStreamEvent[] = [];
     const resolvedToolCallId = this.resolveToolCallId(message.toolCallId, tracked);
-    for (const [index, image] of images.entries()) {
+    for (const [imageIndex, image] of images.entries()) {
       const item = await renderProviderImageOutputAsAssistantMarkdown(image, {
         materialize: materializeProviderImage,
+        toolCallId: message.toolCallId,
+        imageIndex,
       });
       if (item?.type === "assistant_message")
         imageEvents.push({
           type: "timeline",
           provider: this.provider,
-          item: { ...item, messageId: `${resolvedToolCallId}-image-${index}` },
+          item: { ...item, messageId: `${resolvedToolCallId}-image-${imageIndex}` },
         });
     }
     return [

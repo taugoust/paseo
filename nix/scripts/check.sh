@@ -44,7 +44,7 @@ node pi-questionnaire-adapter.test.mjs "$build" questionnaire-input.json
 cd "$build"
 
 vitest() {
-  node packages/server/node_modules/vitest/vitest.mjs run --no-file-parallelism --maxWorkers=1 "$@"
+  node node_modules/vitest/vitest.mjs run --no-file-parallelism --maxWorkers=1 "$@"
 }
 
 pi_suites=(
@@ -92,7 +92,7 @@ vitest src/server/agent/agent-manager.test.ts -t "with silent=|turns an agent st
 npm test --workspace=@getpaseo/builtin-plugins -- \
   codex-usage-source/server claude-usage-source/server
 npm test --workspace=@getpaseo/plugin -- src/shared
-(cd packages/cli && node node_modules/vitest/vitest.mjs run src/commands/terminal/ls.test.ts)
+(cd packages/cli && node ../../node_modules/vitest/vitest.mjs run --no-file-parallelism --maxWorkers=1 src/commands/terminal/ls.test.ts)
 npm test --workspace=@getpaseo/app -- \
   src/components/markdown/renderer.test.ts src/components/synced-loader-state.test.ts
 vitest src/server/plugins/compiler.test.ts src/server/plugins/usage-sources/index.test.ts
