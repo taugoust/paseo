@@ -3978,7 +3978,7 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
   }
 });
 
-test("does not block mode changes after a plugin refuses Stop by ignoring session.interrupt", async () => {
+test("does not block mode changes while a plugin leaves Stop pending after ignoring session.interrupt", async () => {
   const logger = createTestLogger();
   let currentMode = "code";
   const harness = createProviderHarness({
@@ -4071,11 +4071,21 @@ test("does not block mode changes after a plugin refuses Stop by ignoring sessio
       .toBe("running");
 
     const cancelResult = await manager.cancelAgentRun(agent.id);
-    expect(cancelResult.status).toBe("refused");
+    expect(cancelResult).toEqual({ status: "in_progress" });
+    expect(manager.hasInFlightRun(agent.id)).toBe(true);
+    expect(manager.getAgent(agent.id)).toMatchObject({
+      lifecycle: "running",
+      activeForegroundTurnId: "hung-turn",
+    });
 
     // Settings change must not hang behind the unacknowledged session.interrupt.
     await manager.setAgentMode(agent.id, "plan");
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
+    expect(manager.hasInFlightRun(agent.id)).toBe(true);
+    expect(manager.getAgent(agent.id)).toMatchObject({
+      lifecycle: "running",
+      activeForegroundTurnId: "hung-turn",
+    });
   } finally {
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
     await plugins.shutdown();

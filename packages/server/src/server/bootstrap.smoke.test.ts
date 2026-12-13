@@ -2025,6 +2025,17 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
   let childPid: number | null = null;
   try {
     await client.connect();
+    // Optional plugins start after the daemon is ready. Provider snapshots wait for startup and
+    // establish that the persisted provider is registered before reopening its session.
+    await expect
+      .poll(
+        async () => {
+          const snapshot = await client.getProvidersSnapshot();
+          return snapshot.entries.some((entry) => entry.provider === providerId);
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(true);
     const timelineRequest = client
       .fetchAgentTimeline(agentId, { direction: "tail", limit: 20 })
       .catch(() => "rejected");
