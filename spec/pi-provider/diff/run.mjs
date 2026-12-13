@@ -88,15 +88,40 @@ const expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"));
 const report = { seed, long, traces: traceCount, steps: maxSteps, adapters: {} };
 let failed = false;
 
+// Count one mismatch under its rule. A rule counts once per trace.
+function recordMismatch(seen, inTrace, knownRules, mismatch, file, lastStep) {
+  const entry = seen.get(mismatch.rule) ?? {
+    traces: 0,
+    stepsAfter: 0,
+    example: { file, ...mismatch },
+    files: [],
+    fields: [],
+  };
+  // Every field that differed in the step, for the entry's `fields`.
+  for (const diff of Array.isArray(mismatch.detail) ? mismatch.detail : []) {
+    const field = diff.field?.replace(/-\d+$/, "");
+    if (field && !entry.fields.includes(field)) entry.fields.push(field);
+  }
+  if (!inTrace.has(mismatch.rule)) {
+    entry.traces++;
+    if (entry.files.length < 10) entry.files.push(file);
+    // Steps replayed after this rule's first mismatch in the trace.
+    if (knownRules.has(mismatch.rule) && lastStep !== undefined)
+      entry.stepsAfter += Math.max(0, lastStep - mismatch.step);
+  }
+  inTrace.add(mismatch.rule);
+  seen.set(mismatch.rule, entry);
+}
+
 // The budget of one adapter. The command line wins when it sets one.
 function budget(adapter) {
   const traces = process.argv.includes("--traces")
     ? traceCount
     : (adapter.traces ?? traceCount) * (long ? LONG_TRACES : 1);
-  const steps_ = process.argv.includes("--steps")
+  const stepLimit = process.argv.includes("--steps")
     ? maxSteps
     : (adapter.maxSteps ?? maxSteps) * (long ? LONG_STEPS : 1);
-  return { traces, steps: steps_ };
+  return { traces, steps: stepLimit };
 }
 
 // Another seed for the n-th run of a witness, derived from the run's seed.
@@ -191,29 +216,8 @@ for (const name of adapters) {
       afterKnown.comparedAfter += result.comparedAfter ?? 0;
       if (result.desynced) afterKnown.endedEarly++;
       const inTrace = new Set();
-      for (const mismatch of result.mismatches ?? []) {
-        const entry = seen.get(mismatch.rule) ?? {
-          traces: 0,
-          stepsAfter: 0,
-          example: { file, ...mismatch },
-          files: [],
-          fields: [],
-        };
-        // Every field that differed in the step, for the entry's `fields`.
-        for (const diff of Array.isArray(mismatch.detail) ? mismatch.detail : []) {
-          const field = diff.field?.replace(/-\d+$/, "");
-          if (field && !entry.fields.includes(field)) entry.fields.push(field);
-        }
-        if (!inTrace.has(mismatch.rule)) {
-          entry.traces++;
-          if (entry.files.length < 10) entry.files.push(file);
-          // Steps replayed after this rule's first mismatch in the trace.
-          if (knownRules.has(mismatch.rule) && result.lastStep !== undefined)
-            entry.stepsAfter += Math.max(0, result.lastStep - mismatch.step);
-        }
-        inTrace.add(mismatch.rule);
-        seen.set(mismatch.rule, entry);
-      }
+      for (const mismatch of result.mismatches ?? [])
+        recordMismatch(seen, inTrace, knownRules, mismatch, file, result.lastStep);
     }
   } finally {
     if (adapter.teardown) await adapter.teardown(context);

@@ -202,8 +202,10 @@ export async function setup() {
 // every request goes away, so take the prompt whose turn ended then.
 function acceptedPrompt(before, after, prompts) {
   if (prompts.length <= 1) return prompts[0];
-  const ended = after.ses.terms.slice(before.ses.terms.length).map(([slot]) => slotKey(slot));
-  return prompts.find((rpc) => ended.includes(`T${rpc.value}`)) ?? prompts[0];
+  const ended = new Set(
+    after.ses.terms.slice(before.ses.terms.length).map(([slot]) => slotKey(slot)),
+  );
+  return prompts.find((rpc) => ended.has(`T${rpc.value}`)) ?? prompts[0];
 }
 
 class Replay {
@@ -387,7 +389,7 @@ class Replay {
   async send({ before, after }) {
     const stream = this.manager.streamAgent(this.agentId, `turn ${before.mgr.nextTurn}`);
     (async () => {
-      for await (const _event of stream);
+      for await (const event of stream) void event;
     })().catch(() => undefined);
     await flush();
     this.learnTurn(slotKey(after.ses.turn));
@@ -401,10 +403,11 @@ class Replay {
       .then((iterator) => {
         replacement.stream = "running";
         (async () => {
-          for await (const _event of iterator);
+          for await (const event of iterator) void event;
         })().then(
           () => {
             replacement.stream = "done";
+            return undefined;
           },
           (error) => {
             replacement.stream = "failed";
@@ -495,7 +498,7 @@ class Replay {
     // belong to another request.
     const stale =
       before.pi.rpcs.some((rpc) => this.excluded.model.has(rpcKey(rpc))) ||
-      child.pending().some((entry) => this.excluded.real.has(entry));
+      child.pending().some((pending) => this.excluded.real.has(pending));
     if (stale) throw new Desync("stop-timer");
     if (!timers.fire("stop", 0)) this.trouble("stop-timer-missing", entry, {});
     // A request that timed out is no longer awaited. Pi never answers it.
@@ -686,11 +689,11 @@ const MOVE_HANDLERS = {
 // A cancel call's answer in a rule name: settled, pending, refused, ...
 function answerName(result) {
   if (result.startsWith("threw")) return "threw";
-  const name = result
+  const answer = result
     .replace(/^Res/, "")
     .replace("Refused(ReasonInterruptFailed)", "Refused")
     .replace("Refused(ReasonSwitching)", "RefusedSwitching");
-  return name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
+  return answer.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
 }
 
 // A rule names what differs and how, and the move that showed it. Terminal and request lists
