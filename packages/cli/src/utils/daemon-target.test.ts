@@ -18,7 +18,8 @@ test("explicit selectors win over both environment selectors", () => {
     kind: "endpoint",
     host: "chosen:23456",
   });
-  expect(() => selectDaemonTarget({}, env)).toThrow();
+  // #79: with both set, PASEO_HOST picks the daemon and PASEO_HOME keeps naming local state.
+  expect(selectDaemonTarget({}, env)).toEqual({ kind: "endpoint", host: "unused:12345" });
   expect(() => selectDaemonTarget({ home: "/tmp/b", host: "chosen:23456" }, {})).toThrow();
 });
 

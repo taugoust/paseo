@@ -3787,29 +3787,27 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  /** Clients that receive an agent's attention events, with their presence. */
+  private async attentionClients(
+    agent: NonNullable<ReturnType<AgentManager["getAgent"]>>,
+  ): Promise<Array<{ ws: WebSocketLike; state: ClientPresenceState }>> {
+    const entries: Array<{ ws: WebSocketLike; state: ClientPresenceState }> = [];
+    for (const [ws, connection] of this.sessions) {
+      const subscribed = connection.session.delivery.isModern(ws)
+        ? connection.session.wantsSourceEvent(ws, "agent_attention_required")
+        : await connection.session.subscribesToAgent(agent, ws);
+      if (subscribed)
+        entries.push({ ws, state: this.getClientActivityState(connection.session, ws) });
+    }
+    return entries;
+  }
+
   private async broadcastAgentAttention(params: AgentAttentionEvent): Promise<void> {
     const agent = this.agentManager.getAgent(params.agentId);
     if (!agent?.workspaceId) {
       return;
     }
-    const clientEntries: Array<{
-      ws: WebSocketLike;
-      state: ClientPresenceState;
-    }> = [];
-
-    for (const [ws, connection] of this.sessions) {
-      if (
-        connection.session.delivery.isModern(ws)
-          ? !connection.session.wantsSourceEvent(ws, "agent_attention_required")
-          : !(await connection.session.subscribesToAgent(agent, ws))
-      )
-        continue;
-      clientEntries.push({
-        ws,
-        state: this.getClientActivityState(connection.session, ws),
-      });
-    }
-
+    const clientEntries = await this.attentionClients(agent);
     const notificationEntries = clientEntries.filter(({ ws }) =>
       this.sessions.get(ws)?.session.wantsSourceNotification(ws, "agent_attention_required"),
     );
