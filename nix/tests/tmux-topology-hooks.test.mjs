@@ -137,6 +137,9 @@ function fakeProviderManager() {
   });
   manager.paseoToolPolicies = new Map();
   manager.providerDefinitions = new Map();
+  manager.launchingAgents = new Set();
+  manager.agents = new Map();
+  manager.mcpTokenRegistry = { revoke() {} };
   manager.buildLaunchContext = async (_id, _client, _cwd, _policy, env) => ({ env });
   manager.resolveProviderLaunchConfig = (config) => config;
   manager.buildCreateSessionOptions = () => undefined;
@@ -594,6 +597,7 @@ for (const change of ["provider changed", "workspace changed", "archive write ig
 test("compiled lifecycle handler rejects handled probe whose stored readback is unarchived", async (t) => {
   const f = await fixture(t),
     p = [...f.topology.placements.values()][0];
+  t.mock.method(f.topology, "archiveUnmappedAgent", async () => false);
   t.mock.method(f.topology, "retireSupersededAgent", async () => true);
   const record = { id: "ghost-B", provider: "pi", workspaceId: p.workspaceId, archivedAt: null };
   const manager = {
@@ -610,26 +614,32 @@ test("compiled lifecycle handler rejects handled probe whose stored readback is 
   assert.deepEqual(f.commands, []);
 });
 
-test("Pi tab refuses changed ownership instead of closing a successor or falling back to archive", async (t) => {
+test("Pi tab with changed ownership archives only the old record, never closing the successor", async (t) => {
   const f = await fixture(t),
     p = [...f.topology.placements.values()][0];
   Object.assign(f.state.panes[0], { agent: true, agentId: "successor" });
-  const record = { id: "old-owner", provider: "pi", workspaceId: p.workspaceId };
-  await assert.rejects(
-    archiveAgentCommand(
-      {
-        agentManager: {
-          getAgent: () => record,
-          hasInFlightRun: () => false,
-          archiveAgent: () => assert.fail("must not fall back"),
-        },
-        logger: { trace() {} },
-        agentStorage: { get: async () => record },
+  const record = { id: "old-owner", provider: "pi", workspaceId: p.workspaceId, archivedAt: null };
+  const archived = [];
+  f.topology.options.archiveAgent = async (agentId, workspaceId) => {
+    archived.push([agentId, workspaceId]);
+    record.archivedAt = "2026-12-15T00:00:00.000Z";
+    return true;
+  };
+  const result = await archiveAgentCommand(
+    {
+      agentManager: {
+        getAgent: () => record,
+        hasInFlightRun: () => assert.fail("an unmapped owner must not be cancelled"),
+        archiveAgent: () => assert.fail("must not fall back"),
+        archiveAgentForClient: () => assert.fail("must not fall back"),
       },
-      "old-owner",
-    ),
-    /ownership changed/,
+      logger: { trace() {} },
+      agentStorage: { get: async () => record },
+    },
+    "old-owner",
   );
+  assert.equal(result.archivedAt, record.archivedAt);
+  assert.deepEqual(archived, [["old-owner", p.workspaceId]]);
   assert.deepEqual(f.commands, []);
   assert.equal(f.state.panes[0].agentId, "successor");
 });
