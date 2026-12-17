@@ -378,8 +378,9 @@ export const piQuestionnaire: PiExtension = {
         if (input?.requestId === request.id) {
           active.pendingInput = undefined;
           if (response.behavior !== "allow") {
+            // Pi's text prompt has no cancel choice. An empty answer is how the user gives up.
             active.cancelled = true;
-            return { responses: [{ id: input.dialog.id, response: { cancelled: true } }] };
+            return { responses: [{ id: input.dialog.id, response: { value: "" } }] };
           }
           const answers = response.updatedInput?.answers;
           const value =
