@@ -395,11 +395,19 @@ export const piQuestionnaire: PiExtension = {
           return { responses: [{ id: input.dialog.id, response: { value } }] };
         }
         if (request.id !== `${PREFIX}${active.callId}`) return undefined;
-        const answers = response.behavior === "allow" ? response.updatedInput?.answers : undefined;
-        active.formAnswers = validBatchAnswers(answers) ? answers : null;
-        active.cancelled = response.behavior !== "allow" || !active.formAnswers;
         const deferred = active.deferred;
         active.deferred = null;
+        if (response.behavior !== "allow") {
+          // Dismissing the card is the user cancelling. Answer with the questionnaire's own
+          // cancel choice so Pi records it as that, not as an unavailable interaction.
+          active.cancelled = true;
+          return {
+            responses: deferred ? [{ id: deferred.id, response: { value: CANCEL_CHOICE } }] : [],
+          };
+        }
+        const answers = response.updatedInput?.answers;
+        active.formAnswers = validBatchAnswers(answers) ? answers : null;
+        active.cancelled = !active.formAnswers;
         return {
           responses: deferred ? [{ id: deferred.id, response: replyToSelect(deferred) }] : [],
         };
