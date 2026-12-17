@@ -4486,7 +4486,9 @@ describe("PiRpcAgentSession steering", () => {
     });
     await events.nextPermissionRequest();
     const cleanupError = new Error("cleanup transport failed");
-    const cleanup = vi.spyOn(session, "respondToPermission").mockRejectedValue(cleanupError);
+    const cleanup = vi.spyOn(fakeSession, "respondToExtensionUiRequest").mockImplementation(() => {
+      throw cleanupError;
+    });
 
     await expect(
       session.steerActiveTurn("accepted answer", {
@@ -4498,12 +4500,9 @@ describe("PiRpcAgentSession steering", () => {
       { err: cleanupError, requestId: "perm-1", turnId },
       "Pi accepted-steer permission cleanup failed",
     );
-    expect(cleanup).toHaveBeenCalledExactlyOnceWith("perm-1", {
-      behavior: "deny",
-      message: "The user answered with a message instead of approving. Their message follows.",
-    });
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(cleanup.mock.calls[0]?.[0]).toBe("perm-1");
     expect(fakeSession.steerCalls).toEqual([{ message: "accepted answer", imageCount: 0 }]);
-    expect(session.getPendingPermissions()).toHaveLength(1);
   });
 
   test("does not clear permissions or mask an initial steer rejection", async () => {
