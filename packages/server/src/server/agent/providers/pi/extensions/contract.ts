@@ -52,6 +52,9 @@ export type PiExtensionDialogMapping =
   | { type: "response"; response: PiExtensionUiResponse }
   | { type: "deferred"; requestId?: string; toolCallId?: string };
 
+/** A client answered the request, or Paseo closed it itself (tool finished, dialog closed, steer). */
+export type PiPermissionResponseOrigin = "client" | "system";
+
 export interface PiExtensionUiReply {
   responses: Array<{ id: string; response: PiExtensionUiResponse }>;
 }
@@ -71,6 +74,7 @@ export interface PiExtensionSession {
   respondToPermission?(
     request: AgentPermissionRequest,
     response: AgentPermissionResponse,
+    origin: PiPermissionResponseOrigin,
   ): PiExtensionUiReply | undefined;
 }
 

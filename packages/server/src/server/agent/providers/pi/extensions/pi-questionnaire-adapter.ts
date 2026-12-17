@@ -1,5 +1,6 @@
 import type { AgentPermissionRequest, AgentPermissionResponse } from "../../../agent-sdk-types.js";
 import type {
+  PiPermissionResponseOrigin,
   PiExtension,
   PiExtensionDialog,
   PiExtensionSession,
@@ -371,7 +372,13 @@ export const piQuestionnaire: PiExtension = {
         }
         return undefined;
       },
-      respondToPermission(request: AgentPermissionRequest, response: AgentPermissionResponse) {
+      respondToPermission(
+        request: AgentPermissionRequest,
+        response: AgentPermissionResponse,
+        origin: PiPermissionResponseOrigin,
+      ) {
+        // Only a client's deny is the user giving up. Paseo closing a request itself is not.
+        const dismissedByUser = response.behavior !== "allow" && origin === "client";
         if (!active) return undefined;
         if (active.concurrent) return { responses: [] };
         const input = active.pendingInput;
@@ -380,7 +387,14 @@ export const piQuestionnaire: PiExtension = {
           if (response.behavior !== "allow") {
             // Pi's text prompt has no cancel choice. An empty answer is how the user gives up.
             active.cancelled = true;
-            return { responses: [{ id: input.dialog.id, response: { value: "" } }] };
+            return {
+              responses: [
+                {
+                  id: input.dialog.id,
+                  response: dismissedByUser ? { value: "" } : { cancelled: true },
+                },
+              ],
+            };
           }
           const answers = response.updatedInput?.answers;
           const value =
@@ -403,7 +417,14 @@ export const piQuestionnaire: PiExtension = {
           // cancel choice so Pi records it as that, not as an unavailable interaction.
           active.cancelled = true;
           return {
-            responses: deferred ? [{ id: deferred.id, response: { value: CANCEL_CHOICE } }] : [],
+            responses: deferred
+              ? [
+                  {
+                    id: deferred.id,
+                    response: dismissedByUser ? { value: CANCEL_CHOICE } : { cancelled: true },
+                  },
+                ]
+              : [],
           };
         }
         const answers = response.updatedInput?.answers;
