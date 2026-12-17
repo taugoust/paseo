@@ -378,8 +378,9 @@ export const piQuestionnaire: PiExtension = {
         if (input?.requestId === request.id) {
           active.pendingInput = undefined;
           if (response.behavior !== "allow") {
+            // Pi's text prompt has no cancel choice. An empty answer is how the user gives up.
             active.cancelled = true;
-            return { responses: [{ id: input.dialog.id, response: { cancelled: true } }] };
+            return { responses: [{ id: input.dialog.id, response: { value: "" } }] };
           }
           const answers = response.updatedInput?.answers;
           const value =
@@ -395,11 +396,19 @@ export const piQuestionnaire: PiExtension = {
           return { responses: [{ id: input.dialog.id, response: { value } }] };
         }
         if (request.id !== `${PREFIX}${active.callId}`) return undefined;
-        const answers = response.behavior === "allow" ? response.updatedInput?.answers : undefined;
-        active.formAnswers = validBatchAnswers(answers) ? answers : null;
-        active.cancelled = response.behavior !== "allow" || !active.formAnswers;
         const deferred = active.deferred;
         active.deferred = null;
+        if (response.behavior !== "allow") {
+          // Dismissing the card is the user cancelling. Answer with the questionnaire's own
+          // cancel choice so Pi records it as that, not as an unavailable interaction.
+          active.cancelled = true;
+          return {
+            responses: deferred ? [{ id: deferred.id, response: { value: CANCEL_CHOICE } }] : [],
+          };
+        }
+        const answers = response.updatedInput?.answers;
+        active.formAnswers = validBatchAnswers(answers) ? answers : null;
+        active.cancelled = !active.formAnswers;
         return {
           responses: deferred ? [{ id: deferred.id, response: replyToSelect(deferred) }] : [],
         };

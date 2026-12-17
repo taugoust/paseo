@@ -278,7 +278,21 @@ test("unrelated and mismatched dialogs pass through; incomplete batches cancel t
   h.close();
 });
 
-test("custom input cancellation declines only its correlated input frame", () => {
+test("dismissing the card answers with the questionnaire's cancel choice", () => {
+  const h = host();
+  h.onToolStart(call());
+  const permission = h.mapDialog(firstFrame("deferred"));
+  assert.deepEqual(
+    h.respondToPermission(permission.request, {
+      behavior: "deny",
+      message: "Dismissed by user",
+    }),
+    { responses: [{ id: "deferred", response: { value: pickerOptions.at(-1) } }] },
+  );
+  h.close();
+});
+
+test("dismissing the custom input card answers its correlated frame with an empty answer", () => {
   const h = host();
   h.onToolStart(call());
   const initial = h.mapDialog(firstFrame());
@@ -296,7 +310,7 @@ test("custom input cancellation declines only its correlated input frame", () =>
   const input = h.mapDialog(frame("input-custom", "input", [], title, { index: 1 }));
   assert.equal(input.type, "permission");
   assert.deepEqual(h.respondToPermission(input.request, { behavior: "deny" }), {
-    responses: [{ id: "input-custom", response: { cancelled: true } }],
+    responses: [{ id: "input-custom", response: { value: "" } }],
   });
   h.close();
 });
