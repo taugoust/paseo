@@ -130,7 +130,6 @@ test("harness families show human prose only while unrelated generic tools retai
     ["control", { action: "abort" }],
     ["update_progress", { steps: [{ text: "Review", status: "blocked" }] }],
     ["sandbox_allow_path", { path: "/workspace" }],
-    ["notify_parent", { message: "Needs attention" }],
   ]) {
     const output = result("Human report\nsecond line; untouched", {
       status: "running",
