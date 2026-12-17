@@ -764,20 +764,8 @@ function subagentText(input: unknown, output: unknown): string {
   const nativeGroupReport = subagentNativeGroupReport(details, text);
   const result = subagentResultText(details, action, text, nativeGroupReport);
   if (result !== undefined) return result;
-  if (
-    action === "idle_decision" &&
-    record(input) &&
-    text ===
-      `Resolved idle decision ${details.request_id} for ${details.child_id}: ${input.choice}.`
-  )
+  if (action === "idle_decision" && record(input) && typeof input.choice === "string")
     return `Idle decision: ${input.choice}`;
-  if (
-    action === "reap" &&
-    details.reaped === true &&
-    text ===
-      `Reaped legacy native group ${details.job_id}: removed retained record/reports only. No processes or panes were touched.`
-  )
-    return "Removed retained records and reports only. No processes or panes were touched.";
   const groups = subagentGroups(details);
   if (groups.length) return subagentGroupText(groups, details, action, nativeGroupReport, text);
   if ([details.tasks, details.foreground_tasks].some(Array.isArray))
@@ -850,12 +838,6 @@ function taskOutcomeHarnessText(
   return outcome ? taskOutcomeText(outcome) : text;
 }
 
-function goalWaitText(details: Record<string, unknown>, text: string): string | undefined {
-  if (typeof details.reason !== "string") return undefined;
-  const report = `Goal waiting: ${details.reason}`;
-  const clamp = `\nRequested resume_after_ms ${details.requested_resume_after_ms} was clamped to ${details.resume_after_ms}.`;
-  return text === report || text === report + clamp ? report : undefined;
-}
 
 function harnessText(name: string, input: unknown, output: unknown): string {
   const text = bodyText(output);
@@ -867,13 +849,12 @@ function harnessText(name: string, input: unknown, output: unknown): string {
   if (name === "task_outcome") return taskOutcomeHarnessText(details, input, output, text);
   if (name === "notify_parent")
     return record(input) && typeof input.message === "string" ? input.message : text;
-  if (name === "goal_wait") return goalWaitText(details, text) ?? text;
-  if (
-    name === "goal_blocked" &&
-    typeof details.reason === "string" &&
-    text === `Goal blocked: ${details.reason}`
-  )
-    return [text, details.evidence].filter((v) => typeof v === "string" && v.length).join("\n\n");
+  if (name === "goal_wait" && typeof details.reason === "string")
+    return `Goal waiting: ${details.reason}`;
+  if (name === "goal_blocked" && typeof details.reason === "string")
+    return [`Goal blocked: ${details.reason}`, details.evidence]
+      .filter((v) => typeof v === "string" && v.length)
+      .join("\n\n");
   return text;
 }
 
