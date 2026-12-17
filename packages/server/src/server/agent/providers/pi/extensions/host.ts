@@ -16,6 +16,7 @@ import type {
   PiExtensionToolCall,
   PiExtensionToolMapping,
   PiExtensionUiReply,
+  PiPermissionResponseOrigin,
   PiExtensionSessionContext,
 } from "./contract.js";
 
@@ -249,11 +250,12 @@ export class PiExtensionHost {
   respondToPermission(
     request: AgentPermissionRequest,
     response: AgentPermissionResponse,
+    origin: PiPermissionResponseOrigin = "client",
   ): PiExtensionUiReply | undefined {
     for (const { id, adapter } of this.sessions) {
       let mapped: PiExtensionUiReply | undefined;
       try {
-        mapped = adapter.respondToPermission?.(request, response);
+        mapped = adapter.respondToPermission?.(request, response, origin);
       } catch (error) {
         if (error instanceof PiPermissionResponseError) {
           throw error;

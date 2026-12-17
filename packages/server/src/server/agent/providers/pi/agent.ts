@@ -95,6 +95,7 @@ import {
   getPiExtensionRuntimeBridge,
   type PiExtensionEventOutput,
 } from "./extensions/index.js";
+import type { PiPermissionResponseOrigin } from "./extensions/contract.js";
 import { NATIVE_SUBAGENTS_PREFIX } from "./extensions/pi-subagents/native-subagent-links.js";
 import { parsePiBackgroundWorkSnapshot } from "./background-work.js";
 import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
@@ -1712,10 +1713,10 @@ export class PiRpcAgentSession implements AgentSession {
       if (this.closed || this.activeTurnId !== expectedTurnId) return;
       if (this.pendingExtensionUiRequests.get(requestId) !== request) continue;
       try {
-        await this.respondToPermission(requestId, {
-          behavior: "deny",
-          message: "The user answered with a message instead of approving. Their message follows.",
-        });
+        await this.closePermission(
+          requestId,
+          "The user answered with a message instead of approving. Their message follows.",
+        );
       } catch (error) {
         // Admission is already confirmed. Report cleanup independently rather
         // than turning a delivered message into a failed, retryable send.
@@ -1891,12 +1892,25 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
+    return this.resolvePermission(requestId, response, "client");
+  }
+
+  /** Close a pending request on Paseo's own behalf, not as a client's answer. */
+  private async closePermission(requestId: string, message: string): Promise<void> {
+    return this.resolvePermission(requestId, { behavior: "deny", message }, "system");
+  }
+
+  private async resolvePermission(
+    requestId: string,
+    response: AgentPermissionResponse,
+    origin: PiPermissionResponseOrigin,
+  ): Promise<void> {
     const request = this.pendingExtensionUiRequests.get(requestId);
     if (!request) {
       throw new Error(`No pending permission request with id '${requestId}'`);
     }
 
-    const mapped = this.extensionHost.respondToPermission(request, response);
+    const mapped = this.extensionHost.respondToPermission(request, response, origin);
     const replies = mapped?.responses ?? [
       { id: requestId, response: buildExtensionUiResponse(request, response) },
     ];
@@ -2777,10 +2791,9 @@ export class PiRpcAgentSession implements AgentSession {
       const dialogId = optionalString(event.id);
       const requestId = dialogId ? (this.dialogPermissionIds.get(dialogId) ?? dialogId) : undefined;
       if (requestId && this.pendingExtensionUiRequests.has(requestId)) {
-        void this.respondToPermission(requestId, {
-          behavior: "deny",
-          message: "This dialog was closed outside Paseo.",
-        }).catch((error) => this.logger.warn({ err: error }, "Pi dialog cancellation failed"));
+        void this.closePermission(requestId, "This dialog was closed outside Paseo.").catch(
+          (error) => this.logger.warn({ err: error }, "Pi dialog cancellation failed"),
+        );
       }
       return;
     }
@@ -3064,10 +3077,10 @@ export class PiRpcAgentSession implements AgentSession {
     // Resolve only this tool's pending questions using the existing client event.
     for (const [requestId, callId] of this.permissionToolCalls) {
       if (callId === event.toolCallId && this.pendingExtensionUiRequests.has(requestId)) {
-        void this.respondToPermission(requestId, {
-          behavior: "deny",
-          message: "This question's tool has finished; no remote answer is needed.",
-        }).catch((cleanupError) =>
+        void this.closePermission(
+          requestId,
+          "This question's tool has finished; no remote answer is needed.",
+        ).catch((cleanupError) =>
           this.logger.warn({ err: cleanupError }, "Pi finished-tool question cleanup failed"),
         );
       }
