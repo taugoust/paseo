@@ -866,11 +866,7 @@ function harnessText(name: string, input: unknown, output: unknown): string {
   if (name === "questionnaire") return questionnaireText(details, text);
   if (name === "task_outcome") return taskOutcomeHarnessText(details, input, output, text);
   if (name === "notify_parent")
-    return record(input) &&
-      typeof input.message === "string" &&
-      (output == null || text === "Queued for the parent; no reply yet.")
-      ? input.message
-      : text;
+    return record(input) && typeof input.message === "string" ? input.message : text;
   if (name === "goal_wait") return goalWaitText(details, text) ?? text;
   if (
     name === "goal_blocked" &&
