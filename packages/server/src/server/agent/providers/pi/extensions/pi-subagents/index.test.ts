@@ -16,6 +16,10 @@ import pino from "pino";
 import { PiRpcAgentClient } from "../../agent.js";
 import { FakePi } from "../../test-utils/fake-pi.js";
 import type { AgentStreamEvent } from "../../../../agent-sdk-types.js";
+import { ProviderSubagentStore } from "../../../../provider-subagents/store.js";
+import { AgentTimeline } from "../../../../timeline/index.js";
+import { streamPiHistory } from "../../history-mapper.js";
+import { readPiTranscript } from "../../transcript.js";
 
 function mapping(toolCall: PiTrackedToolCall, result: PiToolResult) {
   return createPiExtensionHost().mapToolCall({
@@ -564,33 +568,122 @@ describe("pi-subagents adapter", () => {
     ).toBe(false);
   });
 
-  test("a failed spawn without result rows finishes its descriptor", () => {
+  test.each([undefined, {}, { mode: "single", results: [] }])(
+    "a refused spawn leaves no subagent live or after native transcript replay: %j",
+    async (details) => {
+      const args = { agent: "worker", task: "Inspect" };
+      const result = { content: [{ type: "text", text: "Launch refused" }], details };
+      const host = createPiExtensionHost();
+      const live = new ProviderSubagentStore(new AgentTimeline());
+      try {
+        const start = host.mapToolCall({
+          callId: "refused",
+          toolName: "subagent",
+          args,
+          status: "running",
+          result: null,
+        });
+        for (const event of start?.subagents ?? []) await live.apply("parent", "pi", event);
+        expect(await live.list("parent")).toEqual([
+          expect.objectContaining({ id: "refused", status: "running" }),
+        ]);
+        const end = host.mapToolCall({
+          callId: "refused",
+          toolName: "subagent",
+          args,
+          status: "failed",
+          result,
+        });
+        for (const event of end?.subagents ?? []) await live.apply("parent", "pi", event);
+        expect(await live.list("parent")).toEqual([]);
+
+        const transcript = readPiTranscript(
+          [
+            { type: "session", version: 1 },
+            {
+              type: "message",
+              message: {
+                role: "assistant",
+                content: [{ type: "toolCall", id: "refused", name: "subagent", arguments: args }],
+              },
+            },
+            {
+              type: "message",
+              message: {
+                role: "toolResult",
+                toolCallId: "refused",
+                toolName: "subagent",
+                ...result,
+                isError: true,
+              },
+            },
+          ]
+            .map((entry) => JSON.stringify(entry))
+            .join("\n"),
+        );
+        const replay = new ProviderSubagentStore(new AgentTimeline());
+        const events: AgentStreamEvent[] = [];
+        for await (const event of streamPiHistory("pi", transcript.messages)) {
+          events.push(event);
+          if (event.type === "provider_subagent") await replay.apply("parent", "pi", event.event);
+        }
+        expect(await replay.list("parent")).toEqual([]);
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "timeline",
+            item: expect.objectContaining({
+              type: "tool_call",
+              callId: "refused",
+              status: "failed",
+            }),
+          }),
+        );
+      } finally {
+        host.close();
+      }
+    },
+  );
+
+  test("a started worker that fails retains its failed descriptor", async () => {
     const host = createPiExtensionHost();
+    const store = new ProviderSubagentStore(new AgentTimeline());
     const args = { agent: "scout", task: "Inspect" };
-    host.mapToolCall({
-      callId: "failed",
-      toolName: "subagent",
-      args,
-      status: "running",
-      result: null,
-    });
-    expect(
-      host.mapToolCall({
-        callId: "failed",
-        toolName: "subagent",
-        args,
-        status: "failed",
-        result: { content: [{ type: "text", text: "spawn failed" }] },
-      })?.subagents,
-    ).toEqual([
-      {
-        type: "upsert",
-        id: "failed",
-        title: "scout",
-        description: "Inspect",
-        toolCallId: "failed",
-        status: "failed",
-      },
-    ]);
+    try {
+      for (const call of [
+        { status: "running" as const, result: null },
+        {
+          status: "failed" as const,
+          result: { details: { mode: "single", results: [{ agent: "scout", exitCode: 1 }] } },
+        },
+      ]) {
+        const mapped = host.mapToolCall({ callId: "started", toolName: "subagent", args, ...call });
+        for (const event of mapped?.subagents ?? []) await store.apply("parent", "pi", event);
+      }
+      expect(await store.list("parent")).toEqual([
+        expect.objectContaining({ id: "started", status: "failed" }),
+      ]);
+      const replay = new ProviderSubagentStore(new AgentTimeline());
+      for await (const event of streamPiHistory("pi", [
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "started", name: "subagent", arguments: args }],
+        },
+        {
+          role: "toolResult",
+          toolCallId: "started",
+          toolName: "subagent",
+          content: [],
+          isError: true,
+          details: { mode: "single", results: [{ agent: "scout", exitCode: 1 }] },
+        },
+      ])) {
+        if (event.type === "provider_subagent") await replay.apply("parent", "pi", event.event);
+      }
+      expect(await replay.list("parent")).toEqual([
+        expect.objectContaining({ id: "started", status: "failed" }),
+      ]);
+    } finally {
+      host.close();
+    }
   });
 });

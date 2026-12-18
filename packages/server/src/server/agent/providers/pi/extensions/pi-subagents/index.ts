@@ -185,8 +185,11 @@ export const piSubagents: PiExtension = {
       );
       if (!details.success || details.data.mode === "management")
         return call.status === "failed"
-          ? { detail, subagents: [{ ...base, status: "failed" as const }] }
+          ? { detail, subagents: [{ type: "hide" as const, id: call.callId }] }
           : { detail };
+      // A refused launch has no child rows; retire the provisional running descriptor.
+      if (details.data.results.length === 0 && call.status === "failed")
+        return { detail, subagents: [{ type: "hide" as const, id: call.callId }] };
       if (details.data.runId) callsByRun.set(details.data.runId, call.callId);
       if (details.data.results.length === 0 && (details.data.asyncId || args.data.async)) {
         rememberAsyncRun(details.data, call);
@@ -200,8 +203,6 @@ export const piSubagents: PiExtension = {
           ],
         };
       }
-      if (details.data.results.length === 0 && call.status === "failed")
-        return { detail, subagents: [{ ...base, status: "failed" as const }] };
       return {
         detail,
         ...collectRows(call.callId, details.data.results, args.data.task, call.status === "failed"),
