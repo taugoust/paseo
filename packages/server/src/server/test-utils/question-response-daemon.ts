@@ -6,6 +6,7 @@ import {
 import { createTestPaseoDaemon } from "./paseo-daemon.js";
 
 const firstResponse = Promise.withResolvers<void>();
+const failureReason = `Synthetic question response failure ${randomUUID()}`;
 
 class RetryQuestionSession extends MockLoadTestAgentSession {
   private attempts = 0;
@@ -18,7 +19,7 @@ class RetryQuestionSession extends MockLoadTestAgentSession {
     process.send?.({ type: "attempt", requestId, response, sessionId: this.id });
     if (this.attempts === 1) {
       await firstResponse.promise;
-      throw new Error("Synthetic question response failure");
+      throw new Error(failureReason);
     }
     return super.respondToPermission(requestId, response);
   }
@@ -60,7 +61,12 @@ async function main(): Promise<void> {
   process.once("SIGINT", () => void shutdown());
   process.once("SIGTERM", () => void shutdown());
   process.once("disconnect", () => void shutdown());
-  process.send?.({ type: "ready", port: daemon.port, serverId: daemon.daemon.getServerId() });
+  process.send?.({
+    type: "ready",
+    port: daemon.port,
+    serverId: daemon.daemon.getServerId(),
+    failureReason,
+  });
 }
 
 void main().catch((error: unknown) => {
