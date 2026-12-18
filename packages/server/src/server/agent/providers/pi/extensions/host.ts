@@ -257,13 +257,13 @@ export class PiExtensionHost {
       try {
         mapped = adapter.respondToPermission?.(request, response, origin);
       } catch (error) {
+        this.logger?.warn(
+          { err: error, extensionId: id, operation: "respondToPermission", requestId: request.id },
+          "Pi extension adapter failed",
+        );
         if (error instanceof PiPermissionResponseError) {
           throw error;
         }
-        this.logger?.warn(
-          { err: error, extensionId: id, operation: "respondToPermission" },
-          "Pi extension adapter failed",
-        );
         continue;
       }
       if (mapped) return mapped;

@@ -351,7 +351,12 @@ test.describe("Question prompt pagination", () => {
 });
 
 const questionDaemonMessage = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("ready"), port: z.number(), serverId: z.string() }),
+  z.object({
+    type: z.literal("ready"),
+    port: z.number(),
+    serverId: z.string(),
+    failureReason: z.string(),
+  }),
   z.object({
     type: z.literal("attempt"),
     requestId: z.string(),
@@ -373,6 +378,7 @@ type QuestionResponseAttempt = Extract<z.infer<typeof questionDaemonMessage>, { 
 type QuestionResolution = Extract<z.infer<typeof questionDaemonMessage>, { type: "resolved" }>;
 
 interface QuestionRetryControl {
+  failureReason: string;
   attempts: QuestionResponseAttempt[];
   resolutions: QuestionResolution[];
   releaseFirstResponse(): void;
@@ -391,7 +397,11 @@ const retryTest = test.extend<{
     const output: string[] = [];
     child.stdout?.on("data", (data: Buffer) => output.push(data.toString()));
     child.stderr?.on("data", (data: Buffer) => output.push(data.toString()));
-    const ready = Promise.withResolvers<{ port: number; serverId: string }>();
+    const ready = Promise.withResolvers<{
+      port: number;
+      serverId: string;
+      failureReason: string;
+    }>();
     const attempts: QuestionResponseAttempt[] = [];
     const resolutions: QuestionResolution[] = [];
     child.on("message", (message: unknown) => {
@@ -441,7 +451,12 @@ const retryTest = test.extend<{
           waitUntil: "commit",
         });
         await waitForQuestionPrompt(page, 120_000);
-        await provide({ attempts, resolutions, releaseFirstResponse: () => child.send("release") });
+        await provide({
+          attempts,
+          resolutions,
+          failureReason: daemon.failureReason,
+          releaseFirstResponse: () => child.send("release"),
+        });
       } finally {
         await session.cleanup();
       }
@@ -480,7 +495,7 @@ retryTest(
     questionClient.releaseFirstResponse();
     await expectQuestionPrimaryActionEnabled(page, "Submit");
     await card.screenshot({ path: testInfo.outputPath("submission-failed.png") });
-    await expect(card.getByRole("alert")).toHaveText("Could not send your response. Try again.");
+    await expect(card.getByRole("alert")).toContainText(questionClient.failureReason);
     await expect(card.getByRole("progressbar")).toHaveCount(0);
     await expect(card.getByRole("button", { name: "Submit" })).toHaveText("Submit");
     await expectQuestionDismissEnabled(page);
@@ -528,7 +543,7 @@ retryTest(
       answer: "Start with the internal team.",
     });
     await card.getByRole("button", { name: "Dismiss" }).click();
-    await expect(card.getByRole("alert")).toHaveText("Could not send your response. Try again.");
+    await expect(card.getByRole("alert")).toContainText(questionClient.failureReason);
     await expect(card.getByRole("progressbar")).toHaveCount(0);
     await expect(card.getByRole("button", { name: "Dismiss" })).toHaveText("Dismiss");
     await expectQuestionDismissEnabled(page);

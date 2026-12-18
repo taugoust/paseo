@@ -1785,7 +1785,9 @@ function PermissionRequestCard({
       permissionMutation.isError &&
       permissionMutation.variables?.agentId === permission.agentId &&
       permissionMutation.variables?.requestId === permission.request.id;
-    const responseError = responseFailed ? t("message.question.responseFailed") : null;
+    const responseError = responseFailed
+      ? `${t("message.question.responseFailed")}\n${permissionMutation.error.message}`
+      : null;
     return (
       <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
         <QuestionFormCard

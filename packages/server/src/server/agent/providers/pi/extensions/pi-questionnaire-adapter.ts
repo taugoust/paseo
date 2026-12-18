@@ -1,4 +1,5 @@
 import type { AgentPermissionRequest, AgentPermissionResponse } from "../../../agent-sdk-types.js";
+import { PiPermissionResponseError } from "../extension-ui-answer.js";
 import type {
   PiPermissionResponseOrigin,
   PiExtension,
@@ -184,7 +185,13 @@ export const piQuestionnaire: PiExtension = {
       );
     }
 
-    function validBatchAnswers(answers: unknown): answers is Record<string, unknown> {
+    function rejectAnswer(reason: string): never {
+      throw new PiPermissionResponseError(
+        `Pi questionnaire '${active?.callId}': ${reason}. Answer every question or dismiss to cancel.`,
+      );
+    }
+
+    function validateBatchAnswers(answers: unknown): Record<string, unknown> {
       const state = active;
       if (
         !state ||
@@ -193,12 +200,13 @@ export const piQuestionnaire: PiExtension = {
         typeof answers !== "object" ||
         Array.isArray(answers)
       )
-        return false;
+        return rejectAnswer("missing answer record");
       const record = answers as Record<string, unknown>;
-      if (Object.keys(record).length !== state.questions.length) return false;
+      // The web form also emits question-text aliases. Validate the canonical headers,
+      // not the total number of keys, and leave the request pending if any answer is invalid.
       const headers = state.headers;
       const inputAvailable = state.inputAvailable;
-      return state.questions.every((question, index) => {
+      state.questions.forEach((question, index) => {
         const value = record[headers[index]];
         const choices = [
           ...question.options.map((option, optionIndex) => `${optionIndex + 1}. ${option.label}`),
@@ -206,8 +214,10 @@ export const piQuestionnaire: PiExtension = {
             ? [`${question.options.length + 1}. ${OTHER_LABEL}`]
             : []),
         ];
-        return typeof value === "string" && choices.includes(value);
+        if (typeof value !== "string") rejectAnswer(`missing answer for question ${index + 1}`);
+        if (!choices.includes(value)) rejectAnswer(`unknown option for question ${index + 1}`);
       });
+      return record;
     }
 
     function batchPermission(inputAvailable: boolean): AgentPermissionRequest {
@@ -383,8 +393,8 @@ export const piQuestionnaire: PiExtension = {
         if (active.concurrent) return { responses: [] };
         const input = active.pendingInput;
         if (input?.requestId === request.id) {
-          active.pendingInput = undefined;
           if (response.behavior !== "allow") {
+            active.pendingInput = undefined;
             // Pi's text prompt has no cancel choice. An empty answer is how the user gives up.
             active.cancelled = true;
             return {
@@ -401,18 +411,16 @@ export const piQuestionnaire: PiExtension = {
             answers && typeof answers === "object" && !Array.isArray(answers)
               ? Reflect.get(answers, input.header)
               : undefined;
-          if (typeof value !== "string") {
-            active.cancelled = true;
-            return { responses: [{ id: input.dialog.id, response: { cancelled: true } }] };
-          }
+          if (typeof value !== "string") rejectAnswer("missing custom answer text");
+          active.pendingInput = undefined;
           active.awaitingCustom = false;
           active.index++;
           return { responses: [{ id: input.dialog.id, response: { value } }] };
         }
         if (request.id !== `${PREFIX}${active.callId}`) return undefined;
         const deferred = active.deferred;
-        active.deferred = null;
         if (response.behavior !== "allow") {
+          active.deferred = null;
           // Dismissing the card is the user cancelling. Answer with the questionnaire's own
           // cancel choice so Pi records it as that, not as an unavailable interaction.
           active.cancelled = true;
@@ -428,8 +436,8 @@ export const piQuestionnaire: PiExtension = {
           };
         }
         const answers = response.updatedInput?.answers;
-        active.formAnswers = validBatchAnswers(answers) ? answers : null;
-        active.cancelled = !active.formAnswers;
+        active.formAnswers = validateBatchAnswers(answers);
+        active.deferred = null;
         return {
           responses: deferred ? [{ id: deferred.id, response: replyToSelect(deferred) }] : [],
         };

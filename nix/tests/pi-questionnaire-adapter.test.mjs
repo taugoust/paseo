@@ -141,14 +141,50 @@ test("batch answers map by index and custom text stays literal through a correla
       placeholder: "Type your answer",
     },
   ]);
+  assert.throws(
+    () =>
+      h.respondToPermission(input.request, { behavior: "allow", updatedInput: { answers: {} } }),
+    { name: "PiPermissionResponseError" },
+  );
   assert.deepEqual(
     h.respondToPermission(input.request, {
       behavior: "allow",
-      updatedInput: { answers: { "custom.2.mode": literal } },
+      updatedInput: { answers: { "custom.2.mode": literal, [title2]: literal } },
     }),
     {
       responses: [{ id: "d3", response: { value: literal } }],
     },
+  );
+  h.close();
+});
+
+test("complete web form answers accept question-text aliases alongside canonical headers", () => {
+  const h = host();
+  h.onToolStart(call());
+  const initial = h.mapDialog(firstFrame());
+  const response = answered();
+  response.updatedInput.answers["Which scope?"] = "2. Shared";
+  response.updatedInput.answers["Which mode?"] = "2. Other (write an answer)";
+  assert.deepEqual(h.respondToPermission(initial.request, response), {
+    responses: [{ id: "d1", response: { value: "2. Shared" } }],
+  });
+  h.close();
+});
+
+test("a single question accepts the real web form's two answer keys", () => {
+  const h = host();
+  const args = { questions: [fixture.args.questions[0]] };
+  h.onToolStart(call("single", args));
+  const title = title1.replace("Question 1 of 2", "Question");
+  const permission = h.mapDialog(
+    firstFrame("single-dialog", pickerOptions, title, { toolCallId: "single" }),
+  );
+  assert.deepEqual(
+    h.respondToPermission(permission.request, {
+      behavior: "allow",
+      updatedInput: { answers: { "1. Scope · scope": "2. Shared", "Which scope?": "2. Shared" } },
+    }),
+    { responses: [{ id: "single-dialog", response: { value: "2. Shared" } }] },
   );
   h.close();
 });
@@ -255,8 +291,9 @@ test("legacy bridge frames without metadata remain unclaimed and do not create a
   h.close();
 });
 
-test("unrelated and mismatched dialogs pass through; incomplete batches cancel the matching frame", () => {
-  const h = host();
+test("incomplete and unknown answers report rejection and retain the request for retry", () => {
+  const warnings = [];
+  const h = createPiExtensionHost({ warn: (fields) => warnings.push(fields) }, [piQuestionnaire]);
   h.onToolStart(call());
   assert.equal(
     h.mapDialog(frame("foreign", "select", ["yes", "no"], "Unrelated question")),
@@ -266,15 +303,29 @@ test("unrelated and mismatched dialogs pass through; incomplete batches cancel t
   const matching = firstFrame("deferred");
   const permission = h.mapDialog(matching);
   assert.equal(permission.type, "permission");
-  assert.deepEqual(
-    h.respondToPermission(permission.request, {
-      behavior: "allow",
-      updatedInput: { answers: { "1. Scope · scope": "2. Shared" } },
-    }),
-    {
-      responses: [{ id: "deferred", response: { cancelled: true } }],
-    },
-  );
+  for (const response of [
+    { behavior: "allow", updatedInput: { answers: { "1. Scope · scope": "2. Shared" } } },
+    answered({ "1. Scope · scope": "not an offered choice" }),
+    { behavior: "allow" },
+  ]) {
+    assert.throws(() => h.respondToPermission(permission.request, response), {
+      name: "PiPermissionResponseError",
+    });
+    assert.deepEqual(h.mapDialog(matching), {
+      type: "deferred",
+      requestId: permission.request.id,
+      toolCallId: "call-q",
+    });
+  }
+  assert.equal(warnings.length, 3);
+  for (const warning of warnings) {
+    assert.equal(warning.extensionId, piQuestionnaire.id);
+    assert.equal(warning.operation, "respondToPermission");
+    assert.equal(warning.err.name, "PiPermissionResponseError");
+  }
+  assert.deepEqual(h.respondToPermission(permission.request, answered()), {
+    responses: [{ id: "deferred", response: { value: "2. Shared" } }],
+  });
   h.close();
 });
 
