@@ -15,7 +15,10 @@ export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
-  archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }>;
+  archiveAgentForClient(
+    agentId: string,
+    options?: { actorAgentId?: string },
+  ): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
@@ -167,6 +170,7 @@ async function archivePlannedAgent(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
   plan: ArchivePlan,
+  options?: { actorAgentId?: string },
 ): Promise<ArchiveAgentResult> {
   if (plan.tmuxClosed) {
     // Topology retires only the confirmed missing owner; other pane children remain untouched.
@@ -175,7 +179,9 @@ async function archivePlannedAgent(
     if (!record.archivedAt) throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
     return { agentId, archivedAt: record.archivedAt, record };
   }
-  const { archivedAt } = await dependencies.agentManager.archiveAgentForClient(agentId);
+  const { archivedAt } = options?.actorAgentId
+    ? await dependencies.agentManager.archiveAgentForClient(agentId, options)
+    : await dependencies.agentManager.archiveAgentForClient(agentId);
   const record = await dependencies.agentStorage.get(agentId);
   return { agentId, archivedAt, record };
 }
@@ -183,9 +189,10 @@ async function archivePlannedAgent(
 export async function archiveAgentCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
+  options?: { actorAgentId?: string },
 ): Promise<ArchiveAgentResult> {
   const plan = await prepareArchive(dependencies, agentId);
-  return archivePlannedAgent(dependencies, agentId, plan);
+  return archivePlannedAgent(dependencies, agentId, plan, options);
 }
 
 export async function closeAgentCommand(

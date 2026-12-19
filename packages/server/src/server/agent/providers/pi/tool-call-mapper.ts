@@ -6,7 +6,7 @@ import {
 import { isPaseoToolName } from "@getpaseo/protocol/tool-name-normalization";
 
 // Keep this pure presentation entry's declaration closure on public wire types.
-import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { McpToolIdentity, ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import { omitNullArgs } from "../tool-call-args.js";
 
 interface BashToolInput {
@@ -432,6 +432,35 @@ function toPiImageOutput(block: unknown) {
     mimeType: parsed.data.mimeType ?? null,
     altText: parsed.data.altText ?? null,
   };
+}
+
+export interface ResolvePiToolMcpIdentityInput {
+  toolName: string;
+  result?: PiToolResult;
+  extensionMcp?: McpToolIdentity;
+  paseoToolNames?: ReadonlySet<string>;
+}
+
+export function resolvePiToolMcpIdentity(
+  input: ResolvePiToolMcpIdentityInput,
+): McpToolIdentity | undefined {
+  if (input.extensionMcp) {
+    return input.extensionMcp;
+  }
+  const { toolName, result, paseoToolNames } = input;
+  if (result !== undefined && result !== null && typeof result !== "string" && result.details) {
+    if (result.details.server === "paseo" && result.details.tool === toolName) {
+      return { server: "paseo", tool: toolName };
+    }
+    // Reject calls whose result explicitly names another server or tool.
+    if (typeof result.details.server === "string") {
+      return undefined;
+    }
+  }
+  if (paseoToolNames?.has(toolName)) {
+    return { server: "paseo", tool: toolName };
+  }
+  return undefined;
 }
 
 export function extractTextFromToolResult(result: PiToolResult): string | undefined {

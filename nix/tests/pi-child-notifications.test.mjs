@@ -69,6 +69,7 @@ function broadcaster(agent, present, selective, modern) {
     wantsSourceNotification: () => true,
     subscribesToAgent: async () => true,
     supportsForSource: () => selective,
+    supportsAgentWorkspaceForSource: async () => true,
     getClientActivity: () =>
       present
         ? {
@@ -194,6 +195,29 @@ test("live agent snapshot projection clears badge attention only for exact manag
   assert.equal(projectedParent.attentionReason, "finished");
 });
 
+test("stored history and timeline projections keep managed children quiet without opening Pi", async (t) => {
+  const { agent } = await fixture(t);
+  const session = Object.create(Session.prototype);
+  const record = { id: agent.id, provider: "pi", internal: false, archivedAt: null };
+  const payload = attentionSnapshot(agent.persistence.nativeHandle);
+  session.agentManager = { getAgent: () => null };
+  session.buildStoredAgentPayload = () => ({ ...payload });
+  session.resolveAgentHistorySource = async () => ({ kind: "stored", record });
+  for (const projected of [
+    await session.loadAgentHistoryPayload(agent.id),
+    await session.projectTimelineAgent({
+      agentId: agent.id,
+      source: { kind: "stored", record },
+      record,
+    }),
+  ]) {
+    assert.equal(projected.requiresAttention, false);
+    assert.equal(projected.attentionReason, null);
+    assert.equal(projected.attentionTimestamp, null);
+  }
+  assert.equal(payload.requiresAttention, true);
+});
+
 test("persisted agent list projection removes stale child badge without mutating stored record", async (t) => {
   const { agent } = await fixture(t);
   const session = Object.create(Session.prototype);
@@ -300,7 +324,7 @@ test("persisted agent list projection removes stale child badge without mutating
   const updates = createAgentUpdatesService({
     emit: (message) => emitted.push(message),
     enrichAgentPayload: async (value) => value,
-    buildStoredAgentPayload: () => ({ ...payload }),
+    resolveLatestAgentPayload: async () => ({ ...payload }),
     isProviderVisibleToClient: () => true,
     buildProjectPlacementForWorkspaceId: async () => project,
     emitWorkspaceUpdateForWorkspaceId: async () => {},
@@ -317,6 +341,10 @@ test("persisted agent list projection removes stale child badge without mutating
     false,
     "persisted single-agent updates use the same safe projection",
   );
+  await updates.forwardStoredAgent(record);
+  assert.equal(emitted.at(-1).payload.agent.requiresAttention, false);
+  assert.equal(emitted.at(-1).payload.agent.attentionReason, null);
+  assert.equal(emitted.at(-1).payload.agent.attentionTimestamp, null);
 });
 
 test("native child classification requires Pi and complete exact runtime identity", async (t) => {

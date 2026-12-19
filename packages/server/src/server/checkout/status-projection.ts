@@ -4,7 +4,10 @@ import type {
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 import { isGitHubPullRequestStatusFacts } from "../../services/github-facts.js";
-import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import type {
+  WorkspaceGitLocalSnapshot,
+  WorkspaceGitRuntimeSnapshot,
+} from "../workspace-git-service.js";
 
 type CheckoutPrStatusPayload = Extract<
   SessionOutboundMessage,
@@ -22,7 +25,7 @@ export function buildCheckoutStatusPayloadFromSnapshot({
 }: {
   cwd: string;
   requestId: string;
-  snapshot: WorkspaceGitRuntimeSnapshot;
+  snapshot: WorkspaceGitLocalSnapshot;
 }): CheckoutStatusResponse["payload"] {
   if (!snapshot.git.isGit) {
     return {
@@ -83,11 +86,7 @@ export function buildCheckoutStatusPayloadFromSnapshot({
 }
 
 /** The checkout status fields shared by plain checkouts and Paseo worktrees. */
-function gitStatusFields(
-  snapshot: WorkspaceGitRuntimeSnapshot,
-  repoRoot: string,
-  isDirty: boolean,
-) {
+function gitStatusFields(snapshot: WorkspaceGitLocalSnapshot, repoRoot: string, isDirty: boolean) {
   const { git } = snapshot;
   return {
     isGit: true as const,

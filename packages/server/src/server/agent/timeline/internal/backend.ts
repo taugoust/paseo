@@ -21,6 +21,12 @@ export interface TimelineScope {
   subagentId?: string;
 }
 
+/** Batch descriptor updates returned from an `updateChildren` callback. */
+export interface ChildUpdatePlan<T> {
+  updates: ReadonlyArray<{ subagentId: string; descriptor: ProviderSubagentDescriptor }>;
+  result: T;
+}
+
 export interface TimelineEntry {
   item: AgentTimelineItem;
   /** The provider that wrote the entry. */
@@ -195,6 +201,11 @@ export interface AgentTimelineBackend {
   setChild(scope: TimelineScope, descriptor: ProviderSubagentDescriptor): MaybePromise<void>;
   /** Stores a child's hidden state, creating its scope when absent. */
   setChildHidden(scope: TimelineScope, hidden: boolean): MaybePromise<void>;
+  /** Atomically reads and updates matching non-retired children in one commit. */
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
+  ): MaybePromise<T>;
   attachProviderMessageId(
     scope: TimelineScope,
     clientMessageId: string,

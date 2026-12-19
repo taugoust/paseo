@@ -3,7 +3,11 @@ import { readPiTranscript } from "./transcript.js";
 import { describe, expect, test } from "vitest";
 
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
-import { streamPiHistory, type PiCapturedUserMessageEntry } from "./history-mapper.js";
+import {
+  streamPiHistory,
+  type PiCapturedUserMessageEntry,
+  type PiHistoryMapperHooks,
+} from "./history-mapper.js";
 import type { PiAgentMessage } from "./rpc-types.js";
 import { isolatePaseoHome } from "../../../../test-utils/isolated-paseo-home.js";
 
@@ -12,15 +16,59 @@ isolatePaseoHome();
 async function collectHistory(
   messages: PiAgentMessage[],
   userEntries: PiCapturedUserMessageEntry[] = [],
+  hooks: PiHistoryMapperHooks = {},
 ): Promise<AgentStreamEvent[]> {
   const events: AgentStreamEvent[] = [];
-  for await (const event of streamPiHistory("pi", messages, userEntries)) {
+  for await (const event of streamPiHistory("pi", messages, userEntries, hooks)) {
     events.push(event);
   }
   return events;
 }
 
 describe("Pi history mapper", () => {
+  const unansweredCall: PiAgentMessage[] = [
+    { role: "user", content: "run it" },
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "t1", name: "bash", arguments: { command: "sleep 120" } }],
+    },
+  ];
+  const toolStatuses = (events: AgentStreamEvent[]) =>
+    events.flatMap((event) =>
+      event.type === "timeline" && event.item.type === "tool_call"
+        ? [{ status: event.item.status, error: event.item.error }]
+        : [],
+    );
+
+  test("settles a tool call with no result once a later user message follows it", async () => {
+    const events = await collectHistory([
+      ...unansweredCall,
+      { role: "user", content: "next" },
+      { role: "assistant", content: [{ type: "text", text: "done" }] },
+    ]);
+    expect(toolStatuses(events)).toEqual([
+      { status: "running", error: null },
+      { status: "failed", error: "Interrupted" },
+    ]);
+  });
+
+  test("settles a trailing unanswered tool call when the agent is not running", async () => {
+    expect(toolStatuses(await collectHistory(unansweredCall)).at(-1)).toEqual({
+      status: "failed",
+      error: "Interrupted",
+    });
+  });
+
+  test("keeps a trailing unanswered tool call running while the agent is running", async () => {
+    const events: AgentStreamEvent[] = [];
+    for await (const event of streamPiHistory("pi", unansweredCall, [], {
+      isAgentRunning: () => true,
+    })) {
+      events.push(event);
+    }
+    expect(toolStatuses(events)).toEqual([{ status: "running", error: null }]);
+  });
+
   test("renders visible custom messages as completed tools and hides private context", async () => {
     const events = await collectHistory([
       {
@@ -229,19 +277,26 @@ describe("Pi history mapper", () => {
 
 describe("Pi tool calls in interrupted turns", () => {
   async function toolCallStatus(stopReason: string, errorMessage?: string) {
-    const events = await collectHistory([
-      {
-        role: "assistant",
-        stopReason,
-        ...(errorMessage ? { errorMessage } : {}),
-        content: [
-          { type: "toolCall", id: "tool-1", name: "read", arguments: { path: "note.txt" } },
-        ],
-      },
-    ]);
-    const call = events.find(
+    const events = await collectHistory(
+      [
+        {
+          role: "assistant",
+          stopReason,
+          ...(errorMessage ? { errorMessage } : {}),
+          content: [
+            { type: "toolCall", id: "tool-1", name: "read", arguments: { path: "note.txt" } },
+          ],
+        },
+      ],
+      [],
+      { isAgentRunning: () => stopReason === "toolUse" },
+    );
+    const calls = events.filter(
       (event) => event.type === "timeline" && event.item.type === "tool_call",
     );
+    // Idle settlement must not replace the fork's explicit abort/failure outcome.
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
     if (call?.type !== "timeline" || call.item.type !== "tool_call") {
       throw new Error("no tool call was replayed");
     }
@@ -256,9 +311,10 @@ describe("Pi tool calls in interrupted turns", () => {
   });
 
   test("a failed turn shows its unanswered tool calls as failed with the turn's error", async () => {
-    const result = await toolCallStatus("error", "content was flagged");
-    expect(result.status).toBe("failed");
-    expect(result.error).toBeTruthy();
+    await expect(toolCallStatus("error", "content was flagged")).resolves.toEqual({
+      status: "failed",
+      error: "content was flagged",
+    });
   });
 
   test("a tool call in a normal turn stays running until its result arrives", async () => {
@@ -659,4 +715,38 @@ test("restores surrounding chat when native system content uses text blocks", as
     { type: "user_message", text: "question", messageId: "u" },
     { type: "assistant_message", text: "answer", messageId: "pi-history-assistant-1" },
   ]);
+});
+
+test("restores native Paseo tool identity from persisted toolResult details during replay", async () => {
+  const messages = [
+    {
+      role: "assistant" as const,
+      content: [
+        {
+          type: "toolCall" as const,
+          id: "tc-1",
+          name: "list_agents",
+          arguments: { includeArchived: false },
+        },
+      ],
+    },
+    {
+      role: "toolResult" as const,
+      toolCallId: "tc-1",
+      toolName: "list_agents",
+      content: [{ type: "text" as const, text: "[]" }],
+      details: { server: "paseo", tool: "list_agents" },
+      isError: false,
+    },
+  ];
+  const events = await collectHistory(messages, []);
+  const toolItems = events.map((event) => event.item).filter((item) => item.type === "tool_call");
+  expect(toolItems).toHaveLength(2);
+  expect(toolItems[1]).toMatchObject({
+    type: "tool_call",
+    callId: "tc-1",
+    name: "list_agents",
+    mcp: { server: "paseo", tool: "list_agents" },
+    status: "completed",
+  });
 });

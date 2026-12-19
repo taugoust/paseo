@@ -13,6 +13,7 @@ import type { ProjectedTimelineRow } from "../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
+  ChildUpdatePlan,
   MaybePromise,
   RetiredChildSelector,
   TimelineBackendAppendResult,
@@ -142,6 +143,13 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   }
   setChildHidden(scope: TimelineScope, hidden: boolean): Promise<void> {
     return this.defer(() => this.inner.setChildHidden(scope, hidden));
+  }
+
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
+  ): Promise<T> {
+    return this.defer(() => this.inner.updateChildren(agentId, update));
   }
   retire(
     scope: TimelineScope,

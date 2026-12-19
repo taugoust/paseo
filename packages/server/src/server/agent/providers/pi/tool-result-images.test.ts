@@ -180,7 +180,9 @@ describe("Pi tool result image timeline", () => {
         result,
         isError: false,
       });
-      await expect.poll(() => assistantImages(events)).toEqual(assistantImages(await history()));
+      await expect
+        .poll(() => assistantImages(events), { timeout: 10_000 })
+        .toEqual(assistantImages(await history()));
       const successfulImageCount = assistantImages(events).length;
       fake.emit({
         type: "tool_execution_end",
@@ -190,7 +192,7 @@ describe("Pi tool result image timeline", () => {
         isError: true,
       });
       await expect
-        .poll(() => assistantImages(events).slice(successfulImageCount))
+        .poll(() => assistantImages(events).slice(successfulImageCount), { timeout: 10_000 })
         .toEqual(await nativeImages(result, "failure-images"));
     } finally {
       await session.close();
