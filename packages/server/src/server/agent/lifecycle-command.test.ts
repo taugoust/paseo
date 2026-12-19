@@ -1,5 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
@@ -204,7 +204,7 @@ describe("agent lifecycle commands", () => {
       const serverId = "99999999:1:1";
       const workspaceId = topologyId("wks", socket, serverId, "@1");
       const projectId = topologyId("prj", socket, serverId, "$1");
-      const home = await mkdtemp(path.join(tmpdir(), "paseo-stale-archive-"));
+      const home = await createTempDir("paseo-stale-archive-", { cleanup: "manual" });
       const archiveWorkspace = vi.fn(async () => {});
       const archiveMissingAgent = vi.fn(async (agentId: string, id: string) => {
         const record = storage.records.get(agentId);
@@ -369,7 +369,7 @@ describe("agent lifecycle commands", () => {
           expect(replacement.panes[0]?.id).toBe("%1");
         }
       } finally {
-        await rm(home, { recursive: true, force: true });
+        await removeTempDir(home);
       }
     },
   );

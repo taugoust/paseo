@@ -18,6 +18,7 @@ const { createWorkspaceProvisioningService } = await load(
 const { TerminalSessionController } = await load("terminal/terminal-session-controller.js");
 const { archiveAgentCommand, closeAgentCommand } = await load("server/agent/lifecycle-command.js");
 const { archiveByScope } = await load("server/workspace-archive-service.js");
+const { createWorkspaceArchive } = await load("server/workspace-archive/index.js");
 const { Session } = await load("server/session.js");
 
 async function fixture(t) {
@@ -140,7 +141,10 @@ function fakeProviderManager() {
   manager.launchingAgents = new Set();
   manager.agents = new Map();
   manager.mcpTokenRegistry = { revoke() {} };
-  manager.buildLaunchContext = async (_id, _client, _cwd, _policy, env) => ({ env });
+  manager.buildLaunchContext = async (_id, _client, _config, _policy, env) => ({
+    launchContext: { env },
+    paseoToolsDelivery: "none",
+  });
   manager.resolveProviderLaunchConfig = (config) => config;
   manager.buildCreateSessionOptions = () => undefined;
   manager.requireExternalMcpSupport = async () => {};
@@ -714,6 +718,7 @@ test("workspace archive is one kill-window, not recursive agent archival or file
   const other = [...f.topology.placements.values()].find((p) => p.tmuxWindowId === "@2");
   const result = await archiveByScope(
     {
+      agentManager: { listAgents: () => [] },
       archiveWorkspaceRecord: async (id) => {
         assert.equal(id, target.workspaceId);
       },
@@ -732,6 +737,65 @@ test("workspace archive is one kill-window, not recursive agent archival or file
   assert.equal((await f.workspaceRegistry.get(other.workspaceId)).archivedAt, null);
 });
 
+test("tmux archive runs plugin warnings without checkout disposal before closing", async (t) => {
+  const f = await fixture(t);
+  const target = [...f.topology.placements.values()][0];
+  const warning = { code: "plugin.work", message: "Plugin work would be interrupted." };
+  const archive = createWorkspaceArchive(
+    {
+      agentManager: { listAgents: () => [] },
+      archiveWorkspaceRecord: async () => {},
+      emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+      listActiveWorkspaces: () => assert.fail("must not resolve or delete the checkout"),
+    },
+    {
+      extraChecks: [
+        {
+          name: "plugin.work",
+          kind: "plugin",
+          check: async (checked) => {
+            assert.deepEqual(checked.workspaceIds, [target.workspaceId]);
+            assert.equal(checked.willDispose, false);
+            assert.equal(checked.backing, null);
+            return [warning];
+          },
+        },
+      ],
+    },
+  );
+  const request = {
+    scope: { kind: "workspace", workspaceId: target.workspaceId },
+    requestId: "warning-close",
+  };
+  assert.deepEqual(await archive.archive(request), { status: "blocked", warnings: [warning] });
+  assert.deepEqual(f.commands, []);
+  assert.equal((await archive.archive({ ...request, force: true })).removedDirectory, false);
+  assert.deepEqual(f.commands, [["kill-window", "-t", "@1"]]);
+});
+
+test("forced workspace archive still refuses stale tmux ownership without touching the checkout", async (t) => {
+  const f = await fixture(t);
+  const target = [...f.topology.placements.values()][0];
+  f.state.serverId = "replacement-server";
+  await assert.rejects(
+    archiveByScope(
+      {
+        archiveWorkspaceRecord: () => assert.fail("must not archive an unverified window"),
+        emitWorkspaceUpdatesForWorkspaceIds: () => assert.fail("must not publish an archive"),
+        listActiveWorkspaces: () => assert.fail("must not resolve or delete the checkout"),
+      },
+      {
+        scope: { kind: "workspace", workspaceId: target.workspaceId },
+        force: true,
+        requestId: "forced-stale-close",
+      },
+    ),
+    /Stale tmux server/,
+  );
+  assert.deepEqual(f.commands, []);
+  assert.equal((await f.workspaceRegistry.get(target.workspaceId)).archivedAt, null);
+});
+
 test("project removal kills only the session and preserves windows linked into another session", async (t) => {
   const f = await fixture(t),
     target = [...f.topology.placements.values()][0];
@@ -745,6 +809,8 @@ test("project removal kills only the session and preserves windows linked into a
     projectRegistry: f.projectRegistry,
     workspaceRegistry: f.workspaceRegistry,
     paseoHome: f.home,
+    supports: () => false,
+    projectIconStore: { removeCustomIcon: async () => {} },
     sessionLogger: { info() {}, warn() {}, error() {} },
     markWorkspaceArchiving: (ids) => assert.deepEqual(ids, []),
     clearWorkspaceArchiving: (ids) => assert.deepEqual(ids, []),
@@ -767,6 +833,54 @@ test("project removal kills only the session and preserves windows linked into a
   assert.notEqual(surviving.projectId, target.projectId);
   assert.equal(surviving.archivedAt, null);
   assert.equal(await f.projectRegistry.get(target.projectId), null);
+});
+
+test("project removal warns before tmux closure and force still verifies server ownership", async (t) => {
+  const f = await fixture(t);
+  const target = [...f.topology.placements.values()][0];
+  const session = Object.create(Session.prototype);
+  const responses = [];
+  const warning = { code: "plugin.work", message: "Plugin work would be interrupted." };
+  Object.assign(session, {
+    projectRegistry: f.projectRegistry,
+    workspaceRegistry: f.workspaceRegistry,
+    supports: () => true,
+    projectIconStore: { removeCustomIcon: async () => {} },
+    sessionLogger: { info() {}, warn() {}, error() {} },
+    createWorkspaceArchive: () => ({
+      inspect: async (ids) => {
+        assert.deepEqual(ids, [target.workspaceId]);
+        return [{ workspaceId: target.workspaceId, warnings: [warning], error: null }];
+      },
+      archiveSet: async ({ workspaces }) => {
+        assert.deepEqual(workspaces, [], "topology owns closure; never dispose a checkout");
+        return { status: "archived", archivedWorkspaceIds: [] };
+      },
+    }),
+    archiveWorkspaceRecord: () => assert.fail("must not recursively archive workspace contents"),
+    emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+    emit: (value) => responses.push(value),
+  });
+  const request = {
+    type: "project.remove.request",
+    projectId: target.projectId,
+    requestId: "project-warning",
+  };
+  await session.handleProjectRemoveRequest(request);
+  assert.equal(responses.at(-1).payload.accepted, false);
+  assert.deepEqual(responses.at(-1).payload.blocked, [
+    { workspaceId: target.workspaceId, warnings: [warning] },
+  ]);
+  assert.deepEqual(f.commands, []);
+  f.state.serverId = "replacement-server";
+  await session.handleProjectRemoveRequest({ ...request, force: true });
+  assert.equal(responses.at(-1).payload.accepted, false);
+  assert.match(responses.at(-1).payload.error, /Stale tmux server/);
+  assert.deepEqual(f.commands, []);
+  f.state.serverId = target.tmuxServerId;
+  await session.handleProjectRemoveRequest({ ...request, force: true });
+  assert.equal(responses.at(-1).payload.accepted, true);
+  assert.deepEqual(f.commands, [["kill-session", "-t", "$1"]]);
 });
 
 test("stale server and failed kills never fall back to a broader close", async (t) => {

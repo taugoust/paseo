@@ -838,7 +838,6 @@ function taskOutcomeHarnessText(
   return outcome ? taskOutcomeText(outcome) : text;
 }
 
-
 function harnessText(name: string, input: unknown, output: unknown): string {
   const text = bodyText(output);
   const details = record(output) && record(output.details) ? output.details : {};

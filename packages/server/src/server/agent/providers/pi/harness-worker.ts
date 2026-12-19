@@ -1,4 +1,5 @@
 import { access } from "node:fs/promises";
+import { once } from "node:events";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 
@@ -30,17 +31,15 @@ export async function isHarnessWorkerSession(sessionFile: string): Promise<boole
  */
 export async function harnessWorkerIsLive(sessionFile: string): Promise<boolean> {
   const socketPath = join(dirname(sessionFile), "control.sock");
-  return await new Promise<boolean>((resolve) => {
-    const socket = createConnection(socketPath);
-    const finish = (live: boolean) => {
-      clearTimeout(timer);
-      socket.destroy();
-      resolve(live);
-    };
-    const timer = setTimeout(() => finish(false), LIVENESS_TIMEOUT_MS);
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
+  const socket = createConnection(socketPath);
+  try {
+    await once(socket, "connect", { signal: AbortSignal.timeout(LIVENESS_TIMEOUT_MS) });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    socket.destroy();
+  }
 }
 
 export const HARNESS_WORKER_RESUME_ERROR =

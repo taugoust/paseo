@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createTempDirSync, removeTempDirSync } from "../../../../test-utils/temp-dir.js";
 import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -12,10 +12,10 @@ import {
 describe("isHarnessWorkerSession", () => {
   const roots: string[] = [];
   afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+    for (const root of roots.splice(0)) removeTempDirSync(root);
   });
   const worker = (withManifest: boolean) => {
-    const root = mkdtempSync(join(tmpdir(), "harness-worker-"));
+    const root = createTempDirSync("harness-worker-", { cleanup: "manual" });
     roots.push(root);
     const directory = join(root, "workers", "0123456789abcdef01234567");
     mkdirSync(directory, { recursive: true });
@@ -41,10 +41,10 @@ describe("assertNotHarnessWorker", () => {
   afterEach(async () => {
     for (const server of servers.splice(0))
       await new Promise<void>((resolve) => server.close(() => resolve()));
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+    for (const root of roots.splice(0)) removeTempDirSync(root);
   });
   const worker = () => {
-    const root = mkdtempSync(join(tmpdir(), "hw-"));
+    const root = createTempDirSync("hw-", { cleanup: "manual" });
     roots.push(root);
     const directory = join(root, "workers", "0123456789abcdef01234567");
     mkdirSync(directory, { recursive: true });

@@ -5,6 +5,7 @@ import {
 } from "../../agent/agent-response-loop.js";
 import type { CheckoutDiffCompare, CheckoutDiffResult } from "../../../utils/checkout-git.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import {
   createGitMetadataGenerator,
   type GitMetadataGenerator,
@@ -74,6 +75,7 @@ describe("createGitMetadataGenerator", () => {
     }));
     const generator = createGitMetadataGenerator({
       workspaceGitService: diffSource,
+      projectConfigStore: createTestProjectConfigStore(),
       generation,
       logger: createLogger().logger,
     });
@@ -101,6 +103,7 @@ describe("createGitMetadataGenerator", () => {
     });
     const generator = createGitMetadataGenerator({
       workspaceGitService: diffSource,
+      projectConfigStore: createTestProjectConfigStore(),
       generation,
       logger: createLogger().logger,
     });
@@ -136,6 +139,7 @@ describe("createGitMetadataGenerator", () => {
     });
     const generator = createGitMetadataGenerator({
       workspaceGitService: diffSource,
+      projectConfigStore: createTestProjectConfigStore(),
       generation,
       logger: createLogger().logger,
     });
@@ -150,6 +154,7 @@ describe("createGitMetadataGenerator", () => {
     });
     const generator = createGitMetadataGenerator({
       workspaceGitService: diffSource,
+      projectConfigStore: createTestProjectConfigStore(),
       generation,
       logger: createLogger().logger,
     });
@@ -165,6 +170,7 @@ describe("createGitMetadataGenerator", () => {
     }));
     const generator = createGitMetadataGenerator({
       workspaceGitService: diffSource,
+      projectConfigStore: createTestProjectConfigStore(),
       generation,
       logger: createLogger().logger,
     });
@@ -193,6 +199,7 @@ describe("createGitMetadataGenerator", () => {
     });
     const generator = createGitMetadataGenerator({
       workspaceGitService: diffSource,
+      projectConfigStore: createTestProjectConfigStore(),
       generation,
       logger: createLogger().logger,
     });
@@ -222,6 +229,7 @@ describe("createGitMetadataGenerator", () => {
     const { logger, errors } = createLogger();
     const generator = createGitMetadataGenerator({
       workspaceGitService: diffSource,
+      projectConfigStore: createTestProjectConfigStore(),
       generation,
       logger,
     });
@@ -257,6 +265,7 @@ describe("createGitMetadataGenerator", () => {
     );
     const generator = createGitMetadataGenerator({
       workspaceGitService: diffSource,
+      projectConfigStore: createTestProjectConfigStore(),
       generation,
       logger: createLogger().logger,
       readHostInstructions: () => "  Write in Simplified Chinese. Do not use em dashes.  ",
