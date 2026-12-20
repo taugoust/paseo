@@ -1,6 +1,6 @@
 # Dependencies
 node_modules
-.nix-node_modules
+.nix-node_modules*
 
 # Build outputs
 build/
