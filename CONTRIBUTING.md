@@ -4,6 +4,14 @@ This guide is here to save us both time and help you find a useful way to contri
 
 Paseo grows through bug reports, testing, workflow discussions, plugins, documentation, and people helping each other. The sections below explain where each contribution belongs and what to expect.
 
+## Run targeted checks
+
+Use `nix develop` to enter the Node.js shell with the locked dependencies linked to the current worktree. Install scripts are skipped; native `node-pty` is not built because targeted server/protocol tests and typechecks do not need it. For example:
+
+```sh
+npx vitest run packages/server/src/server/agent/create-agent-title.test.ts
+```
+
 ## Philosophy
 
 **Paseo has a lean, opinionated core built to be extended.**
