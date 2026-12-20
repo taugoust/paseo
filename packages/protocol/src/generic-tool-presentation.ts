@@ -46,6 +46,7 @@ const STRUCTURED_TOOLS = new Set([
   "questionnaire",
   "fetch",
   "notify_parent",
+  "guidance",
   "task_outcome",
   "sandbox_allow_path",
   "sandbox_allow_read_path",
@@ -838,6 +839,24 @@ function taskOutcomeHarnessText(
   return outcome ? taskOutcomeText(outcome) : text;
 }
 
+/** A guidance call shows its result only: the answer given, or the listed requests. */
+function guidanceText(presentation: unknown, fallback: string): string {
+  if (!record(presentation)) return fallback;
+  if (presentation.operation === "list") {
+    const records = Array.isArray(presentation.records) ? presentation.records : [];
+    const lines = records.filter(record).map((item) => {
+      const question = typeof item.question === "string" && item.question ? item.question : "Question";
+      return typeof item.worker === "string" ? `${item.worker}: ${question}` : question;
+    });
+    return lines.length ? lines.join("\n") : "No guidance requests";
+  }
+  return typeof presentation.answer === "string" && presentation.answer
+    ? presentation.answer
+    : typeof presentation.status === "string"
+      ? `Guidance ${presentation.status}`
+      : fallback;
+}
+
 function harnessText(name: string, input: unknown, output: unknown): string {
   const text = bodyText(output);
   const details = record(output) && record(output.details) ? output.details : {};
@@ -848,6 +867,7 @@ function harnessText(name: string, input: unknown, output: unknown): string {
   if (name === "task_outcome") return taskOutcomeHarnessText(details, input, output, text);
   if (name === "notify_parent")
     return record(input) && typeof input.message === "string" ? input.message : text;
+  if (name === "guidance") return guidanceText(details.guidance_presentation, text);
   if (name === "goal_wait" && typeof details.reason === "string")
     return `Goal waiting: ${details.reason}`;
   if (name === "goal_blocked" && typeof details.reason === "string")
