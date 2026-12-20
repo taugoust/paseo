@@ -33,6 +33,7 @@ mocked_tests=(
   pi-added-task-detail.test.mjs
 )
 node --experimental-test-module-mocks --test --test-concurrency=1 "${mocked_tests[@]}"
+node --test auto-workspace-title.test.mjs
 node --experimental-vm-modules --test --test-concurrency=1 generic-tool-components.test.mjs
 node native-tool-error.test.mjs "$pi_dist/native-tool-error.js"
 node native-subagent-links.test.mjs "$pi_dist/extensions/pi-subagents/native-subagent-links.js"

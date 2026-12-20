@@ -69,6 +69,14 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  // False once a title is set by hand or by config. Records from before this field existed
+  // default to true: Paseo never recorded who set their title, and the user chose to let
+  // automatic renaming apply to them (a hand-set one may be renamed once).
+  autoTitle: z.boolean().default(true),
+  // Manual title requests lock the title against the first automatic naming pass too.
+  titleManuallySet: z.boolean().default(false),
+  // User-message count at the last automatic title evaluation.
+  autoTitleMessageCount: z.number().int().nonnegative().default(0),
   // The worktree's git branch. Decoupled from displayName/title by construction:
   // displayName holds the human name (title), branch holds the git branch. Only
   // worktree workspaces carry a branch; directory/local_checkout leave it null.

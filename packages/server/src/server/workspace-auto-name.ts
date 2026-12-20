@@ -2,7 +2,9 @@ import type pino from "pino";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
-import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
+import type { AgentManager, AgentManagerEvent, ManagedAgent } from "./agent/agent-manager.js";
+import { regenerateWorkspaceTitle } from "./workspace-title-regenerator.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
@@ -25,7 +27,7 @@ type CurrentSelection = GenerateBranchNameFromFirstAgentContextOptions["currentS
 
 interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
-  workspaceRegistry: Pick<WorkspaceRegistry, "update">;
+  workspaceRegistry: Pick<WorkspaceRegistry, "update"> & Partial<Pick<WorkspaceRegistry, "get">>;
   workspaceGitService: WorkspaceGitService;
   projectConfigStore: Pick<ProjectConfigStore, "read">;
   providerSnapshotManager: ProviderSnapshotManager;
@@ -35,15 +37,37 @@ interface WorkspaceAutoNameOptions {
   emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   logger: pino.Logger;
   generateWorkspaceName?: WorkspaceNameGenerator;
+  generateTitleDecision?: typeof regenerateWorkspaceTitle;
 }
 
 interface ScheduleContext {
   currentSelection?: CurrentSelection;
 }
 
+function summarizeRecentTimeline(items: readonly AgentTimelineItem[]): string {
+  const userMessages = items
+    .filter((item) => item.type === "user_message")
+    .slice(-10)
+    .map((item) => item.text.slice(0, 500));
+  const activity = items
+    .flatMap((item) => {
+      if (item.type === "assistant_message") return [`Assistant: ${item.text.slice(0, 300)}`];
+      if (item.type === "tool_call") return [`Tool: ${item.name} (${item.status})`];
+      return [];
+    })
+    .slice(-12);
+  return [
+    "Recent user messages:",
+    ...userMessages,
+    "\nRecent agent activity:",
+    ...activity,
+  ].join("\n").slice(-6000);
+}
+
 export class WorkspaceAutoName {
   private readonly agentManager: AgentManager;
-  private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
+  private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update"> &
+    Partial<Pick<WorkspaceRegistry, "get">>;
   private readonly workspaceGitService: WorkspaceGitService;
   private readonly projectConfigStore: Pick<ProjectConfigStore, "read">;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
@@ -53,6 +77,9 @@ export class WorkspaceAutoName {
   private readonly emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   private readonly logger: pino.Logger;
   private readonly generateWorkspaceName: WorkspaceNameGenerator;
+  private readonly generateTitleDecision: typeof regenerateWorkspaceTitle;
+  private readonly previousLifecycle = new Map<string, ManagedAgent["lifecycle"]>();
+  private readonly reevaluatingWorkspaceIds = new Set<string>();
 
   constructor(options: WorkspaceAutoNameOptions) {
     this.agentManager = options.agentManager;
@@ -67,7 +94,88 @@ export class WorkspaceAutoName {
     this.logger = options.logger;
     this.generateWorkspaceName =
       options.generateWorkspaceName ?? generateBranchNameFromFirstAgentContext;
+    this.generateTitleDecision = options.generateTitleDecision ?? regenerateWorkspaceTitle;
+    this.agentManager.subscribe?.((event: AgentManagerEvent) => {
+      if (event.type !== "agent_state") return;
+      const previous = this.previousLifecycle.get(event.agent.id);
+      this.previousLifecycle.set(event.agent.id, event.agent.lifecycle);
+      if (previous === "running" && event.agent.lifecycle === "idle" && event.agent.workspaceId) {
+        this.scheduleForIdle({ agentId: event.agent.id, workspaceId: event.agent.workspaceId, cwd: event.agent.cwd });
+      }
+    });
   }
+
+  scheduleForIdle(input: { agentId: string; workspaceId: string; cwd: string }): void {
+    if (this.reevaluatingWorkspaceIds.has(input.workspaceId)) return;
+    this.reevaluatingWorkspaceIds.add(input.workspaceId);
+    this.schedule(
+      async () => {
+        try {
+          await this.maybeReevaluateTitle(input);
+        } finally {
+          this.reevaluatingWorkspaceIds.delete(input.workspaceId);
+        }
+      },
+      { cwd: input.cwd, message: "Failed to reevaluate workspace title" },
+    );
+  }
+
+  private async maybeReevaluateTitle(input: {
+    agentId: string;
+    workspaceId: string;
+    cwd: string;
+  }): Promise<void> {
+    if (!this.workspaceRegistry.get) return;
+    const workspace = await this.workspaceRegistry.get(input.workspaceId);
+    if (!workspace?.autoTitle || !workspace.title) return;
+    const timeline = await this.agentManager.getTimeline(input.agentId);
+    const userMessages = timeline.filter((item) => item.type === "user_message");
+    if (userMessages.length - workspace.autoTitleMessageCount < 10) return;
+    const conversation = summarizeRecentTimeline(timeline);
+    const agent = this.agentManager.getAgent(input.agentId);
+    const result = await this.generateTitleDecision({
+      agentManager: this.agentManager,
+      providerSnapshotManager: this.providerSnapshotManager,
+      projectConfigStore: this.projectConfigStore as ProjectConfigStore,
+      daemonConfig: this.readDaemonConfig(),
+      cwd: input.cwd,
+      currentTitle: workspace.title,
+      conversation,
+      currentSelection: agent
+        ? {
+            provider: agent.provider,
+            model: agent.config.model ?? null,
+            thinkingOptionId: agent.config.thinkingOptionId ?? null,
+          }
+        : undefined,
+      logger: this.logger,
+    });
+    if (!result) {
+      await this.workspaceRegistry.update(input.workspaceId, (current) =>
+        current.autoTitle && current.title === workspace.title
+          ? { ...current, autoTitleMessageCount: userMessages.length }
+          : current,
+      );
+      return;
+    }
+    let changed = false;
+    await this.workspaceRegistry.update(input.workspaceId, (current) => {
+      if (!current.autoTitle || current.title !== workspace.title) return current;
+      changed = true;
+      return {
+        ...current,
+        ...(result.action === "rename" && result.title !== current.title
+          ? { title: result.title }
+          : {}),
+        autoTitleMessageCount: userMessages.length,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    if (changed && result.action === "rename" && result.title !== workspace.title) {
+      await this.emitWorkspaceUpdateForWorkspaceId(input.workspaceId);
+    }
+  }
+
 
   scheduleForWorktree(
     input: {
@@ -186,12 +294,16 @@ export class WorkspaceAutoName {
   ): Promise<void> {
     await this.workspaceRegistry.update(workspaceId, (current) => {
       let title = current.title;
-      if (!title || (input.promptTitle && title === input.promptTitle)) {
+      let autoTitle = current.autoTitle;
+      if (!current.titleManuallySet && (!title || (input.promptTitle && title === input.promptTitle))) {
         title = input.title;
+        autoTitle = true;
       }
       return {
         ...current,
         title,
+        autoTitle,
+        ...(autoTitle && !current.autoTitle ? { autoTitleMessageCount: 1 } : {}),
         ...(input.branch ? { branch: input.branch } : {}),
         updatedAt: new Date().toISOString(),
       };

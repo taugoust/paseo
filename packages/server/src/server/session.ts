@@ -5409,6 +5409,14 @@ export class Session {
     await this.emitWorkspaceUpdatesForWorkspaceIds(updateIds, { removedProjectId: projectId });
   }
 
+  private async markWorkspaceTitleManuallySet(workspaceId: string): Promise<void> {
+    await this.workspaceRegistry.update(workspaceId, (existing) => ({
+      ...existing,
+      autoTitle: false,
+      titleManuallySet: true,
+    }));
+  }
+
   private async handleWorkspaceTitleSetRequest(
     workspaceId: string,
     title: string | null,
@@ -5426,6 +5434,8 @@ export class Session {
       const updated = await this.workspaceRegistry.update(workspaceId, (existing) => ({
         ...existing,
         title: nextTitle,
+        autoTitle: false,
+        titleManuallySet: true,
         updatedAt,
       }));
       if (!updated) {
@@ -9328,6 +9338,7 @@ export class Session {
       expectsInitialAgent: Boolean(request.firstAgentContext),
       ...backgroundIntent,
     });
+    if (explicitTitle) await this.markWorkspaceTitleManuallySet(workspace.workspaceId);
     if (!workspace.background) {
       this.workspaceObservation.touchWorkspace(workspace.workspaceId);
     }
@@ -9397,6 +9408,7 @@ export class Session {
         },
       );
     });
+    if (explicitTitle) await this.markWorkspaceTitleManuallySet(workspace.workspaceId);
     if (!workspace.background) {
       this.workspaceObservation.touchWorkspace(workspace.workspaceId);
     }
@@ -9470,6 +9482,7 @@ export class Session {
       ...(await this.workspaceBackgroundIntent(request.background, request.callerAgentId)),
     });
 
+    if (request.title?.trim()) await this.markWorkspaceTitleManuallySet(result.workspace.workspaceId);
     const descriptor = await this.describeCreatedWorktreeWorkspace(result);
     await this.emitCreatedWorkspaceUpdate(
       descriptor,

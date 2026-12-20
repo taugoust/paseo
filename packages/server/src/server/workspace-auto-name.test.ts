@@ -63,6 +63,8 @@ test("auto-name preserves workspace archival that lands during its metadata writ
 
   expect(workspace).toMatchObject({
     title: "generated",
+    autoTitle: true,
+    autoTitleMessageCount: 1,
     archivedAt,
   });
 });
