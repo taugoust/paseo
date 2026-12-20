@@ -1025,3 +1025,27 @@ test("generic fallback handles malformed JSON, long values, empty values and cyc
   assert.match(genericToolText("background_job", {}, "{not json"), /\{not json/);
   assert.equal(buildGenericToolSections("future_tool", null, null).length, 0);
 });
+
+test("guidance shows only its result, not the raw request and record", () => {
+  const reply = result('{"requestId":"guidance:1","receipt":{"answer":"Use the private root."}}', {
+    coordinatorGuidance: true,
+    guidance_presentation: {
+      operation: "reply",
+      question: "Where are the CI files?",
+      answer: "Use the private root.",
+      status: "answered",
+    },
+  });
+  const input = { operation: "reply", handle: "guidance-1", replyId: "r1", guidance: "Use the private root." };
+  assert.equal(genericToolText("guidance", input, reply), "Use the private root.");
+  const sections = buildGenericToolSections("guidance", input, reply);
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].text, "Use the private root.");
+  const list = result("[]", {
+    guidance_presentation: {
+      operation: "list",
+      records: [{ worker: "Fix tree", question: "Which budget?", status: "pending" }],
+    },
+  });
+  assert.equal(genericToolText("guidance", { operation: "list" }, list), "Fix tree: Which budget?");
+});
