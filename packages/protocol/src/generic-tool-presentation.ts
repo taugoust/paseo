@@ -39,7 +39,7 @@ export function readableValue(value: unknown, ancestors = new Set<object>()): st
     : "None";
 }
 
-const ACTION_TOOLS = new Set(["goal_manage", "background_job", "subagent"]);
+const ACTION_TOOLS = new Set(["goal_manage", "background_job", "subagent", "parent_bash"]);
 const STRUCTURED_TOOLS = new Set([
   ...ACTION_TOOLS,
   "update_progress",
@@ -55,6 +55,24 @@ const STRUCTURED_TOOLS = new Set([
   "goal_complete",
   "goal_blocked",
   "goal_wait",
+  // Pi extension tools whose result text is the human-facing presentation. Their
+  // inputs and producer metadata often contain paths, session ids or JSON records.
+  "goal_pr",
+  "goal_reference",
+  "parent_bash",
+  "request_guidance",
+  "memory_search",
+  "knowledge_search",
+  "kb_read",
+  "session_search",
+  "session_list",
+  "session_read",
+  "pdf_info",
+  "pdf_render_pages",
+  "pdf_crop_image",
+  "pdf_extract_text",
+  "pdf_extract_images",
+  "verify",
 ]);
 
 export function buildGenericToolDisplay(
@@ -868,6 +886,8 @@ function harnessText(name: string, input: unknown, output: unknown): string {
   if (name === "notify_parent")
     return record(input) && typeof input.message === "string" ? input.message : text;
   if (name === "guidance") return guidanceText(details.guidance_presentation, text);
+  if (name === "goal_reference" && record(input) && typeof input.title === "string")
+    return `Registered goal reference: ${input.title}`;
   if (name === "goal_wait" && typeof details.reason === "string")
     return `Goal waiting: ${details.reason}`;
   if (name === "goal_blocked" && typeof details.reason === "string")

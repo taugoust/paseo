@@ -186,7 +186,7 @@ test("canonical files, diff and shell payloads are not parsed or rewritten", () 
 });
 
 test("arbitrary textual tools also get native-compatible labeled presentation", () => {
-  for (const name of ["future_tool", "pdf_info", "account_status", "runtime_control"]) {
+  for (const name of ["future_tool", "account_status", "runtime_control"]) {
     const detail = map(
       name,
       { action: "inspect", some_option: false },
@@ -1024,6 +1024,72 @@ test("generic fallback handles malformed JSON, long values, empty values and cyc
   assert.match(readableValue(cycle), /Circular reference/);
   assert.match(genericToolText("background_job", {}, "{not json"), /\{not json/);
   assert.equal(buildGenericToolSections("future_tool", null, null).length, 0);
+});
+
+test("Pi extension tools show result text without request fields or result envelopes", () => {
+  const names = [
+    "goal_pr",
+    "parent_bash",
+    "request_guidance",
+    "memory_search",
+    "knowledge_search",
+    "kb_read",
+    "session_search",
+    "session_list",
+    "session_read",
+    "pdf_info",
+    "pdf_render_pages",
+    "pdf_crop_image",
+    "pdf_extract_text",
+    "pdf_extract_images",
+    "verify",
+  ];
+  for (const name of names) {
+    const input = {
+      path: "/private/workspace/file.pdf",
+      session: "session-secret",
+      query: "needle",
+    };
+    const output = result(
+      "Found the requested information.",
+      {
+        requestId: "internal-request-secret",
+        sessionId: "session-secret",
+        envelope: { ok: true },
+      },
+    );
+    assert.equal(genericToolText(name, input, output), "Found the requested information.", name);
+    assert.equal(buildGenericToolSections(name, input, output).length, 1, name);
+  }
+  assert.equal(
+    genericToolText(
+      "goal_reference",
+      { title: "Build result", target: "<path>", role: "deliverable" },
+      result("Registered goal reference reference-secret: Build result", {
+        reference_id: "reference-secret",
+        role: "deliverable",
+        kind: "file",
+      }),
+    ),
+    "Registered goal reference: Build result",
+  );
+  assert.equal(
+    genericToolText(
+      "goal_reference",
+      { title: "Build result" },
+      { isError: true, ...result("Read permission denied") },
+    ),
+    "Read permission denied",
+  );
+  assert.equal(
+    display("parent_bash", { type: "unknown", input: { command: "printf check" }, output: null }).summary,
+    "printf check",
+  );
+  const error = { isError: true, ...result("PDF extraction failed: encrypted document") };
+  assert.equal(
+    genericToolText("pdf_extract_text", { pdfPath: "/private/a.pdf" }, error),
+    "PDF extraction failed: encrypted document",
+  );
 });
 
 test("guidance shows only its result, not the raw request and record", () => {
