@@ -1796,10 +1796,12 @@ export class TmuxTopology {
     let p = workspaceId ? this.placements.get(workspaceId) : undefined;
     if (!p) throw new Error("Pi agent requires an explicit tmux workspace");
     const snapshot = await this.verify(p.tmuxSocket, p.tmuxServerId);
+    const current = p;
     if (
-      !snapshot.sessions.some((session) => session.id === p.tmuxSessionId) ||
+      !snapshot.sessions.some((session) => session.id === current.tmuxSessionId) ||
       !snapshot.panes.some(
-        (pane) => pane.windowId === p.tmuxWindowId && pane.sessionId === p.tmuxSessionId,
+        (pane) =>
+          pane.windowId === current.tmuxWindowId && pane.sessionId === current.tmuxSessionId,
       )
     ) {
       const workspace = await this.options.workspaceRegistry.get(workspaceId!);
