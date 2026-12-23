@@ -1793,9 +1793,28 @@ export class TmuxTopology {
     workspaceId: string | undefined,
     agentId: string,
   ): Promise<Record<string, string>> {
-    const p = workspaceId ? this.placements.get(workspaceId) : undefined;
+    let p = workspaceId ? this.placements.get(workspaceId) : undefined;
     if (!p) throw new Error("Pi agent requires an explicit tmux workspace");
-    await this.verify(p.tmuxSocket, p.tmuxServerId);
+    const snapshot = await this.verify(p.tmuxSocket, p.tmuxServerId);
+    if (
+      !snapshot.sessions.some((session) => session.id === p.tmuxSessionId) ||
+      !snapshot.panes.some(
+        (pane) => pane.windowId === p.tmuxWindowId && pane.sessionId === p.tmuxSessionId,
+      )
+    ) {
+      const workspace = await this.options.workspaceRegistry.get(workspaceId!);
+      if (!workspace) throw new Error(`Unknown tmux workspace: ${workspaceId}`);
+      const allocated = await this.allocateWorkspaceWindow(
+        { socket: p.tmuxSocket, serverId: p.tmuxServerId, sessionId: p.tmuxSessionId },
+        p.tmuxSocket,
+        workspace.cwd,
+        workspace.title ?? workspace.displayName,
+      );
+      p = { ...p, tmuxWindowId: allocated.windowId };
+      this.placements.set(workspaceId!, p);
+      await this.verify(p.tmuxSocket, p.tmuxServerId);
+      await this.persist();
+    }
     return {
       PI_PASEO_TMUX_TARGET: JSON.stringify({ version: 1, ...p }),
       PASEO_TMUX_SOCKET: p.tmuxSocket,
