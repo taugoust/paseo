@@ -211,6 +211,28 @@ const longDetail = {
 };
 
 describe("inline tool detail height", () => {
+  it("shows identical output only as an error while retaining differing output", () => {
+    const sharedText = "Tool failed";
+    const renderDetails = (output: string) => {
+      const makeDetail = () => ({ type: "unknown" as const, input: null, output });
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToolCallDetailsContent detail={makeDetail()} errorText={` ${sharedText} `} />
+        </QueryClientProvider>,
+      );
+    };
+
+    act(() => renderDetails(`\n${sharedText}\n`));
+    expect(view().queryByText("Output", { exact: true })).toBeNull();
+    expect(view().getByText("Error", { exact: true })).toBeTruthy();
+    expect(container.textContent?.match(/Tool failed/g)).toHaveLength(1);
+
+    act(() => renderDetails("Different output"));
+    expect(view().getByText("Output", { exact: true })).toBeTruthy();
+    expect(view().getByText("Error", { exact: true })).toBeTruthy();
+    expect(view().getByText("Different output", { exact: true })).toBeTruthy();
+  });
+
   it("caps the complete detail, including input, output and error, to its allowance", () => {
     act(() =>
       root.render(

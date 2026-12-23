@@ -82,6 +82,20 @@ interface DetailStyles {
   isFullBleed: boolean;
 }
 
+function hideDuplicateOutput(
+  detail: ToolCallDetail | undefined,
+  errorText: string | undefined,
+): ToolCallDetail | undefined {
+  if (!errorText) return detail;
+  if (detail?.type === "unknown" && typeof detail.output === "string") {
+    return detail.output.trim() === errorText.trim() ? { ...detail, output: null } : detail;
+  }
+  if (detail?.type === "shell" && typeof detail.output === "string") {
+    return detail.output.trim() === errorText.trim() ? { ...detail, output: undefined } : detail;
+  }
+  return detail;
+}
+
 function resolveIsFullBleed(detail: ToolCallDetail | undefined): boolean {
   return detail?.type === "edit" || detail?.type === "shell" || detail?.type === "write";
 }
@@ -539,7 +553,8 @@ export function ToolCallDetailsContent({
   // The allowance belongs to the whole disclosure, rather than each section.
   const ds = useDetailStyles({ detail, fillAvailableHeight, borderless });
 
-  const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, ds);
+  const visibleDetail = hideDuplicateOutput(detail, errorText);
+  const sections: ReactNode[] = buildDetailSections(toolName, mcp, visibleDetail, ds);
 
   if (errorText) {
     sections.push(<ErrorSection key="error" errorText={errorText} ds={ds} />);
