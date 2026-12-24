@@ -10137,6 +10137,65 @@ test("workspace.title.set.request stores the title and emits an updated descript
   });
 });
 
+test("workspace.title.set.request with an unchanged title writes the registry once", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-title-unchanged-"));
+  try {
+    let writes = 0;
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      asSessionLogger(createTestLogger()),
+      {
+        writeRecords: async (filePath, records) => {
+          writes++;
+          writeFileSync(filePath, JSON.stringify(records));
+        },
+      },
+    );
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-1",
+        projectId: "proj-1",
+        cwd: REPO_CWD,
+        kind: "local_checkout",
+        displayName: "main",
+        createdAt: "2026-03-01T12:00:00.000Z",
+        updatedAt: "2026-03-01T12:00:00.000Z",
+      }),
+    );
+    writes = 0;
+    const emitted: SessionOutboundMessage[] = [];
+    const session = asTestSession(
+      createSessionForWorkspaceTests({
+        onMessage: (message) => emitted.push(message),
+        workspaceRegistry,
+      }),
+    );
+
+    for (const requestId of ["req-title-1", "req-title-2"]) {
+      await session.handleMessage({
+        type: "workspace.title.set.request",
+        workspaceId: "ws-1",
+        title: "Payments work",
+        requestId,
+      });
+    }
+    const stored = await workspaceRegistry.get("ws-1");
+
+    expect(writes).toBe(1);
+    expect(
+      emitted
+        .filter((message) => message.type === "workspace.title.set.response")
+        .map((message) => message.payload),
+    ).toEqual([
+      expect.objectContaining({ requestId: "req-title-1", accepted: true, title: "Payments work" }),
+      expect.objectContaining({ requestId: "req-title-2", accepted: true, title: "Payments work" }),
+    ]);
+    expect(stored?.title).toBe("Payments work");
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("workspace.pin.set.request stores the pin timestamp and emits an updated descriptor", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = asTestSession(
