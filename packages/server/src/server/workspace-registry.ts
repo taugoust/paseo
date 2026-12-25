@@ -298,7 +298,10 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     return this.mutateCache((records) => {
       const existing = records.get(id);
       if (!existing) return null;
-      const next = this.schema.parse(updater(existing));
+      const updated = updater(existing);
+      // Returning the existing record unchanged is a no-op: no write.
+      if (updated === existing) return existing;
+      const next = this.schema.parse(updated);
       records.set(id, next);
       return next;
     });

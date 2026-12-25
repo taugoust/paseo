@@ -5431,13 +5431,26 @@ export class Session {
       const trimmed = title?.trim() ?? "";
       const nextTitle = trimmed.length === 0 ? null : trimmed;
       const updatedAt = new Date().toISOString();
-      const updated = await this.workspaceRegistry.update(workspaceId, (existing) => ({
-        ...existing,
-        title: nextTitle,
-        autoTitle: false,
-        titleManuallySet: true,
-        updatedAt,
-      }));
+      let titleChanged = false;
+      // Clients re-send unchanged titles often. Returning the existing record keeps
+      // that a no-op: no updatedAt bump, no registry write, no broadcast.
+      const updated = await this.workspaceRegistry.update(workspaceId, (existing) => {
+        if (
+          existing.title === nextTitle &&
+          existing.autoTitle === false &&
+          existing.titleManuallySet === true
+        ) {
+          return existing;
+        }
+        titleChanged = true;
+        return {
+          ...existing,
+          title: nextTitle,
+          autoTitle: false,
+          titleManuallySet: true,
+          updatedAt,
+        };
+      });
       if (!updated) {
         this.emit({
           type: "workspace.title.set.response",
@@ -5463,7 +5476,7 @@ export class Session {
         },
       });
 
-      await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
+      if (titleChanged) await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
     } catch (error) {
       this.sessionLogger.error(
         { err: error, workspaceId, requestId },
