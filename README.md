@@ -225,6 +225,9 @@ npm run build:server
 npm run typecheck
 ```
 
+For this fork, run `nix flake check` before every PR. Before moving changes to `main`, run
+`nix build .#releaseChecks.<system>.<name>` for each release check on your system.
+
 ## Support Paseo
 
 Paseo is an independent project used by tens of thousands of developers daily, built by one person and funded by the people who use it. Support the work on [GitHub Sponsors](https://github.com/sponsors/boudra). Companies can [sponsor Paseo](https://paseo.sh/sponsor#spot) monthly and have their logo shown at the top of this README and on the paseo.sh homepage and docs.

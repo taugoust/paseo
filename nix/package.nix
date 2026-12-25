@@ -16,7 +16,7 @@
   # lives in a sidecar file so the CI auto-updater can replace it with a single file write.
   npmDepsHash ? lib.fileContents ./npm-deps.hash,
   # The behavioral test suites. Off for the package itself so deploys only build; the flake's
-  # `checks.paseo` builds with them on.
+  # `releaseChecks.<system>.paseo` builds with them on.
   runTests ? false,
 }:
 
