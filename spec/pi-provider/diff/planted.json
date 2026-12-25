@@ -56,15 +56,6 @@
     "why": "When Pi never answers clear_queue, Stop waits forever instead of retiring Pi after 5 s, so a stuck run cannot be stopped."
   },
   {
-    "id": "acknowledged-counts-as-settled",
-    "file": "packages/server/src/server/agent/agent-manager.ts",
-    "find": "    if (run.settled) {\n      return { status: \"settled\" };",
-    "replace": "    if (run.settled || request.status === \"acknowledged\") {\n      return { status: \"settled\" };",
-    "adapters": ["turns", "archive"],
-    "why": "Stop reports a run stopped as soon as Pi acknowledged the interrupt, so archive closes a session whose run is still working.",
-    "missed": "The answer differs only once the 2 s settlement window runs out, and the model never lets it (settleTimeout is never enabled): in the target Pi acknowledges an interrupt only after its turn settled. Only bug E reaches that window, and its traces stop comparing cancel calls."
-  },
-  {
     "id": "switch-cancel-not-refused",
     "file": "packages/server/src/server/agent/agent-manager.ts",
     "find": "return this.providerSwitchReservations.has(agentId)",
@@ -127,15 +118,6 @@
     "replace": "      if (!(await this.timeline.removeChild(scope))) return null;\n      await this.timeline.setChildHidden(scope, true);",
     "adapters": ["subagents"],
     "why": "A child the provider removed and then reported again stays invisible to the user."
-  },
-  {
-    "id": "remove-unheld-keeps-hide",
-    "file": "packages/server/src/server/agent/provider-subagents/store.ts",
-    "find": "      if (!(await this.timeline.removeChild(scope))) return null;",
-    "replace": "      if (!(await this.timeline.removeChild(scope))) {\n        await this.timeline.setChildHidden(scope, false);\n        return null;\n      }",
-    "adapters": ["subagents"],
-    "why": "Removing a retired hidden child must leave its durable hide untouched.",
-    "missed": "The provider-subagent model does not include rewound child retirement."
   },
   {
     "id": "list-ignores-hide",

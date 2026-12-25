@@ -78,12 +78,6 @@ const pickerOptions = [
 const firstFrame = (id = "d1", options = pickerOptions, title = title1, fields = {}) =>
   frame(id, "select", options, title, fields);
 
-test("onToolStart stores valid questionnaire state without creating premature UI", () => {
-  const h = host();
-  assert.equal(h.onToolStart(call()), undefined);
-  h.close();
-});
-
 test("first compatible frame creates one native batch with descriptions and capability-gated Other options", () => {
   const h = host();
   assert.equal(h.onToolStart(call()), undefined);

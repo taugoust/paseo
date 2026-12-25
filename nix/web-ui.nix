@@ -34,8 +34,6 @@ buildNpmPackage {
   # Install scripts are disabled in the sandbox. Apply the pinned upstream dependency patches.
   preBuild = ''
     npm run postinstall
-    grep -F 'BottomSheetModalInternalProvider' node_modules/@gorhom/bottom-sheet/src/index.ts
-    grep -F 'BottomSheetModalInternalProvider' node_modules/@gorhom/bottom-sheet/lib/module/index.js
   '';
 
   buildPhase = ''

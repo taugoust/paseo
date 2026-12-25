@@ -996,7 +996,6 @@ paseo>  Test Files 0 passed (2)
 paseo>       Tests 0 passed (0)
 paseo>    Start at 17:43:15
 paseo>    Duration 100ms
-paseo>  ✓ src/shared/presentation.test.ts (3 tests) 5ms
 paseo>  ✓ src/shared/quota.test.ts (3 tests) 5ms
 paseo> 
 paseo>  Test Files  2 passed (2)

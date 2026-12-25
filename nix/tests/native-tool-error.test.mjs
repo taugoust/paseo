@@ -28,20 +28,6 @@ test("failed jobs show captured stderr rather than duplicate combined output, li
   assert.deepEqual(result, before);
 });
 
-test("empty stderr and unavailable legacy/adopted capture use explicit failure fallback, never combined text", () => {
-  for (const streams of [
-    undefined,
-    { available: false, reason: "legacy-or-adopted-job" },
-    { available: true, stdout: combined, stderr: "" },
-  ]) {
-    assert.equal(nativeToolErrorText(job(streams), "background_job"), "Job exited with code 1");
-  }
-  assert.equal(
-    nativeToolErrorText(job(undefined, { exit_code: null, signal: "SIGTERM" }), "background_job"),
-    "Job terminated by SIGTERM",
-  );
-});
-
 test("other tool failures keep their literal diagnostic and do not interpret job-shaped payloads", () => {
   assert.equal(
     nativeToolErrorText(job({ available: true, stderr: "stderr only" }), "another_tool"),

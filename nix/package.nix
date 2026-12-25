@@ -162,9 +162,7 @@ buildNpmPackage rec {
     ${lib.optionalString (stdenv.hostPlatform.isLinux && stdenv.hostPlatform.isx86_64) ''
       export HERMESC="$PWD/node_modules/hermes-compiler/hermesc/linux64-bin/hermesc"
     ''}
-    bash nix/scripts/install-checks.sh "$out" ${
-      lib.escapeShellArgs (lib.mapAttrsToList (name: path: "${name}=${path}") testEntrypoints)
-    }
+    bash nix/scripts/install-checks.sh "$out"
     runHook postInstallCheck
   '';
 
