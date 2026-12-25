@@ -53,12 +53,22 @@
           license = (builtins.fromJSON (builtins.readFile ./package.json)).license;
         in
         {
-          # The package with its behavioral test suites, which the package itself skips.
-          paseo = packages.paseo.override { runTests = true; };
           license-metadata =
             assert packages.paseo.meta.license.spdxId == license;
             assert packages.desktop.meta.license.spdxId == license;
             pkgs.runCommand "paseo-license-metadata" { } "touch $out";
+        }
+      );
+
+      releaseChecks = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+          packages = self.packages.${system};
+        in
+        {
+          # The package with its behavioral test suites, which the package itself skips.
+          paseo = packages.paseo.override { runTests = true; };
         }
         # The Quint reference models in spec/ and their differential tests.
         // import ./nix/spec-check.nix {
