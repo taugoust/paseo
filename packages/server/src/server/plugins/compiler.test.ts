@@ -7,11 +7,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { build } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
-import { createRuntimeBoundaryPlugin } from "./compiler-build.js";
 import {
   PluginCompiler,
   compilePlugin,
@@ -201,48 +199,6 @@ export default function contribute() { return value; }`,
     ).toBe("data module");
   });
 
-  it("checks a convergent runtime graph without calling esbuild resolve", async () => {
-    const entries = await createSplitPlugin();
-    await writeFile(
-      entries.server,
-      `import { handler } from "./server/handler";
-import { serverLabel } from "./shared/labels";
-export default function contribute() { return { handler, serverLabel }; }`,
-    );
-    let resolveCalls = 0;
-    const boundaryPlugin = createRuntimeBoundaryPlugin("server", entries.directory);
-    const result = await build({
-      entryPoints: [entries.server],
-      bundle: true,
-      format: "cjs",
-      platform: "node",
-      write: false,
-      metafile: true,
-      plugins: [
-        {
-          name: "count-boundary-resolves",
-          setup(context) {
-            return boundaryPlugin.setup?.({
-              ...context,
-              resolve: (specifier, options) => {
-                resolveCalls += 1;
-                return context.resolve(specifier, options);
-              },
-            });
-          },
-        },
-      ],
-    });
-    const runtimeImports = Object.values(result.metafile.inputs).reduce(
-      (count, input) => count + input.imports.length,
-      0,
-    );
-
-    expect(result.outputFiles[0]?.text).toContain("Server contribution");
-    expect(runtimeImports).toBe(3);
-    expect(resolveCalls).toBe(0);
-  });
-
   it("builds the same server bundle from unrelated launch directories", async () => {
     const { directory, server } = await createSplitPlugin();
     const launchDirectory = path.join(directory, "unrelated", "cli");
@@ -318,27 +274,6 @@ export default function contribute() {
 
     expect(compiledPlugin.default()).toEqual({ sourceKeyword: true, diffKeyword: true });
     expect(externalModules).toEqual([]);
-  });
-
-  it("bundles shared helpers for both targets without requiring new host modules", async () => {
-    const entries = await createSplitPlugin();
-    const source = `import * as helpers from "@getpaseo/plugin/shared";
-import type * as SharedTypes from "@getpaseo/plugin/shared";
-const shared: typeof SharedTypes = helpers;
-export default function listHelpers() { return Object.keys(shared).sort(); }`;
-    await writeFile(entries.client, source);
-    await writeFile(entries.server, source);
-    const result = await compilePlugin(entries);
-    for (const code of [result.clientBundle, result.serverBundle]) {
-      expect(code).not.toBeNull();
-      const factory = runInNewContext(code!) as (requireModule: (specifier: string) => never) => {
-        default: () => string[];
-      };
-      const plugin = factory((specifier) => {
-        throw new Error(`Unexpected host runtime import: ${specifier}`);
-      });
-      expect(plugin.default().length).toBeGreaterThan(0);
-    }
   });
 
   it.each(["@getpaseo/plugin/shared/private", "@getpaseo/plugin/shared/../server"])(

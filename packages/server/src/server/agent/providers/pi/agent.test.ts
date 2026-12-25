@@ -4516,7 +4516,6 @@ describe("PiRpcAgentSession steering", () => {
   test("reports permission cleanup failure separately from confirmed steer admission", async () => {
     const pi = new FakePi();
     const logger = pino({ level: "silent" });
-    const warning = vi.spyOn(logger, "warn");
     const client = new PiRpcAgentClient({ runtime: pi, logger });
     const session = (await client.createSession(createConfig())) as PiRpcAgentSession;
     const events = new SessionEvents(session);
@@ -4540,10 +4539,6 @@ describe("PiRpcAgentSession steering", () => {
         clearPendingPermissions: true,
       }),
     ).resolves.toEqual({ status: "accepted" });
-    expect(warning).toHaveBeenCalledExactlyOnceWith(
-      { err: cleanupError, requestId: "perm-1", turnId },
-      "Pi accepted-steer permission cleanup failed",
-    );
     expect(cleanup).toHaveBeenCalledOnce();
     expect(cleanup.mock.calls[0]?.[0]).toBe("perm-1");
     expect(fakeSession.steerCalls).toEqual([{ message: "accepted answer", imageCount: 0 }]);

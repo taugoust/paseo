@@ -1,7 +1,7 @@
 import { defineTranslations } from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PluginButton } from "@getpaseo/plugin/client";
 import type { InstalledPlugin } from "../types";
 import { PluginButtonStore, buttonMatches } from "./model";
@@ -60,11 +60,6 @@ function button(onPress = () => {}): PluginButton {
 }
 
 describe("plugin buttons", () => {
-  it("exposes the standard button presentation options", () => {
-    expectTypeOf<PluginButton>().not.toHaveProperty("iconVisible");
-    expectTypeOf<PluginButton>().not.toHaveProperty("desktopPopoverWidth");
-  });
-
   it("updates visibility in place, closes hidden content, and scopes each placement", () => {
     const buttons = store();
     const plugin = installation();

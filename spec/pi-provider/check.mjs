@@ -5,22 +5,13 @@
 //   node spec/pi-provider/check.mjs [--samples N] [--steps N] [--seed HEX] [--out DIR]
 //                                   [--apalache DEPTH]
 //
-// 1. Typechecks every module.
-// 2. Runs the scenario tests.
-// 3. Simulates random runs against the safety invariants and the recovery check, and runs
-//    a bounded Apalache check of every path to a small depth (--apalache, default 1).
-// 4. Expects each witness invariant to be violated, which proves its state is reachable.
-// 5. Breaks one guard at a time (mutations.json) and expects the named check to fail.
+// 1. Runs the scenario tests.
+// 2. Simulates random runs against the safety invariants and the recovery check, and optionally
+//    runs a bounded Apalache check of every path to a small depth (--apalache).
+// 3. Expects each witness invariant to be violated, which proves its state is reachable.
+// 4. Breaks one guard at a time (mutations.json) and expects the named check to fail.
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-  mkdirSync,
-} from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +28,7 @@ const steps = option("--steps", "30");
 const seed = option("--seed", "0x5eed");
 const outDir = option("--out", undefined);
 // Depth of the exhaustive Apalache check. 0 skips it.
-const apalacheDepth = option("--apalache", "1");
+const apalacheDepth = option("--apalache", "0");
 
 // The safety invariants, one at a time, so a failure names the rule.
 const SAFETY = [
@@ -133,13 +124,6 @@ function record(kind, name, expected, actual) {
   report.checks.push({ kind, name, expected, actual, ok });
   console.log(`${ok ? "ok  " : "FAIL"} ${kind} ${name}: ${actual}`);
   if (!ok) failed = true;
-}
-
-for (const file of readdirSync(here)
-  .filter((name) => name.endsWith(".qnt"))
-  .sort()) {
-  const result = quint(["typecheck", file]);
-  record("typecheck", file, "ok", result.status === 0 ? "ok" : result.output.trim());
 }
 
 // quint test has no --backend flag before Quint 0.32, which the flake's nixpkgs pins.

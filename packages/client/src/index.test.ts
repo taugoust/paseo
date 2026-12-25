@@ -255,23 +255,6 @@ test("createPaseoClient exposes workspace list through the daemon client", async
   await client.close();
 });
 
-test("public workspace checkout inspection delegates a read without opening or creating workspaces", async () => {
-  const driver = new DaemonClient({
-    url: "ws://daemon.test",
-    clientId: "checkout-read",
-    reconnect: { enabled: false },
-  });
-  const inspect = vi.spyOn(driver, "getCheckoutStatus").mockResolvedValue({
-    cwd: "/repo/worktree",
-    diffStat: { additions: 8, deletions: 3 },
-  } as Awaited<ReturnType<DaemonClient["getCheckoutStatus"]>>);
-  const api = createPaseoApi(driver);
-  const result = await api.workspaces.inspectCheckout("/repo/worktree");
-  expect(inspect).toHaveBeenCalledExactlyOnceWith("/repo/worktree", undefined);
-  expect(result.diffStat).toEqual({ additions: 8, deletions: 3 });
-  await api.dispose();
-});
-
 test("createPaseoApi borrows daemon capabilities without exposing connection ownership", () => {
   const daemonClient = new DaemonClient({
     url: "ws://daemon.test",

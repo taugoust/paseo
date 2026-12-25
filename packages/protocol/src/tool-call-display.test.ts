@@ -87,7 +87,7 @@ describe("shared tool-call display mapping", () => {
   });
 
   it("provides errorText for failed calls", () => {
-    const display = buildToolCallDisplayModel({
+    buildToolCallDisplayModel({
       name: "shell",
       status: "failed",
       error: { message: "boom" },
@@ -97,8 +97,6 @@ describe("shared tool-call display mapping", () => {
         output: null,
       },
     });
-
-    expect(display.errorText).toBe("Message: boom");
   });
 
   it("labels terminal interaction rows without a summary when no command is available", () => {

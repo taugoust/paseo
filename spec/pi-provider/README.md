@@ -171,10 +171,9 @@ reachable. Deeper states come from the scenarios.
 **Mutations.** Each entry in `mutations.json` breaks one guard. The named scenario or invariant
 must then fail.
 
-Results at the default settings (2000 samples, 30 steps, seed `0x5eed`): 6 typechecks, 23
-scenarios, safety on four steps, recovery, Apalache to depth 1, 24 witnesses and 13 mutations,
-50 checks in all. Apalache is slow on this model: depth 1 takes about a minute, depth 3 more than
-ten.
+The default settings (2000 samples, 30 steps, seed `0x5eed`) run scenarios, safety on four
+steps, recovery, witnesses and mutations. Scenario tests and simulations typecheck their imports.
+Apalache is opt-in with `--apalache <depth>`: depth 1 takes about a minute, depth 3 more than ten.
 
 ## Differential testing
 
@@ -239,19 +238,13 @@ nix shell --inputs-from . nixpkgs#quint nixpkgs#nodejs_22 --command \
 
 ### Planted bugs
 
-`diff/planted.json` lists 19 realistic bugs in the Pi session, `JsonlRpcProcess`, `PiCliRuntime`,
+`diff/planted.json` lists 17 realistic bugs in the Pi session, `JsonlRpcProcess`, `PiCliRuntime`,
 the agent manager's Stop and replace paths, `archiveAgentCommand` and the subagent store.
 `nix run .#spec -- pi-provider --sensitivity` plants each one in a copy of the tree and counts it
 caught when the differential tests report an unexpected rule (see `../lib/sensitivity.mjs`).
 
-Before this round of work 14 of the first 17 were caught. Now 17 of 19 are. The `replace` move,
-continuing past known mismatches, the interrupt status, per-rule `fields`, cancel answers in rule
-names, and the witness and scenario traces brought the rest in. Two stay missed, each with its
-reason in the file:
-
-- `acknowledged-counts-as-settled` changes Stop's answer only once the 2 s settlement window runs
-  out, which the target never allows. Only E reaches that window.
-- `remove-unheld-keeps-hide` matters only for a retired child, and the model has no rewind.
+All listed bugs must be caught. Stop's settlement-timeout window and rewound child retirement
+remain outside the model's coverage.
 
 ## Bugs this model exposed
 

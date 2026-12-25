@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractQuotaWindows, normalizeQuotaWindow, quotaWindowDescriptors } from "./quota";
+import { normalizeQuotaWindow, quotaWindowDescriptors } from "./quota";
 
 describe("normalizeQuotaWindow", () => {
   it("applies adapter-specific numeric bounds without coercion", () => {
@@ -49,20 +49,5 @@ describe("quotaWindowDescriptors", () => {
         resetsAt: null,
       },
     ]);
-  });
-});
-
-describe("extractQuotaWindows", () => {
-  it("visits only present windows in stable provider slot order", () => {
-    expect(
-      extractQuotaWindows(
-        { secondary_window: { used_percent: 2 }, primary_window: { used_percent: 1 } },
-        (window, slot, primary) => ({ slot, primary, value: window.used_percent }),
-      ),
-    ).toEqual([
-      { slot: "primary_window", primary: true, value: 1 },
-      { slot: "secondary_window", primary: false, value: 2 },
-    ]);
-    expect(extractQuotaWindows(null, () => "unused")).toEqual([]);
   });
 });

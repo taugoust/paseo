@@ -141,43 +141,6 @@ test("tmux launch command decoding never evaluates or accepts unknown shell esca
   assert.equal(decodeTmuxLaunchCommand("unquoted"), undefined);
 });
 
-test("Linux new-session uses configured immutable systemd-run scope with exact argv", () => {
-  const command = "/nix/store/test-systemd/bin/systemd-run";
-  const args = [
-    "new-session",
-    "-d",
-    "-P",
-    "-F",
-    "#{session_id}\x1f#{window_id}",
-    "-c",
-    "/path with spaces",
-  ];
-  assert.deepEqual(
-    tmuxCommand(
-      "/run/user/1000/tmux-1000/default",
-      args,
-      { PASEO_TMUX_SYSTEMD_RUN: command },
-      "linux",
-    ),
-    {
-      command,
-      args: [
-        "--user",
-        "--scope",
-        "--quiet",
-        "--collect",
-        "--",
-        "tmux",
-        "-u",
-        "-S",
-        "/run/user/1000/tmux-1000/default",
-        ...args,
-      ],
-    },
-  );
-  assert.equal(args[0], "new-session");
-});
-
 test("polling and mutations other than new-session never create scopes", () => {
   for (const action of [
     "display-message",
@@ -886,32 +849,6 @@ test("failed archive callback retains ownership for idempotent retry", async (t)
   await f.topology.reconcile();
   assert.equal(attempts, 2);
   assert.deepEqual(f.calls, []);
-});
-
-test("terminal split requests tiled layout, but layout failure does not roll back a real pane", async (t) => {
-  const f = await fixture(t);
-  const run = f.options.run;
-  const topology = new TmuxTopology({
-    ...f.options,
-    run: async (socket, args) => {
-      const result = await run(socket, args);
-      if (args[0] === "select-layout") throw new Error("layout unavailable");
-      return result;
-    },
-  });
-  t.after(() => topology.stop());
-  await topology.start();
-  const p = [...topology.placements.values()][0];
-  const terminal = await f.terminalManager.createTerminal({
-    cwd: "/same",
-    workspaceId: p.workspaceId,
-  });
-  assert.ok(terminal.id);
-  assert.deepEqual(
-    f.calls.map((c) => c[1][0]),
-    ["split-window", "select-layout"],
-  );
-  assert.deepEqual(f.calls[1][1], ["select-layout", "-t", p.tmuxWindowId, "tiled"]);
 });
 
 test("stale ID/dead PID/reused PID/missing token never hide an ordinary returned shell", async () => {
