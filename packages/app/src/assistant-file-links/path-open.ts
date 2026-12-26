@@ -1,3 +1,4 @@
+import type { FileExplorerDirectoryPayload } from "@getpaseo/client/internal/daemon-client";
 import { normalizeInlinePathTarget, type InlinePathTarget } from "./parse";
 import {
   normalizeWorkspaceFileLocation,
@@ -8,12 +9,21 @@ import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { isAbsolutePath } from "@/utils/path";
 import { resolveMissingNestedRelativeFile, type GetDirectorySuggestions } from "./resolver";
 
+interface InlinePathDirectory {
+  entries: Pick<FileExplorerDirectoryPayload["entries"][number], "name" | "kind">[];
+}
+
+export interface InlinePathClient {
+  listDirectory(root: string, path: string): Promise<InlinePathDirectory>;
+  getDirectorySuggestions: GetDirectorySuggestions;
+}
+
 interface PathOpenInput {
   file?: string;
   directory: string;
   lineStart?: number;
   workspaceRoot: string;
-  client: { listDirectory(root: string, path: string): Promise<unknown> } | null;
+  client: Pick<InlinePathClient, "listDirectory"> | null;
 }
 
 type PathOpenTarget =
@@ -39,11 +49,14 @@ export async function resolveInlinePathOpen(input: PathOpenInput): Promise<PathO
   }
   const outside = isOutsideWorkspacePath(input.file);
   const probe = outside
-    ? resolveFilePreviewReadTarget({ path: input.file, workspaceRoot: input.workspaceRoot })
-    : { cwd: input.workspaceRoot, path: input.file };
+    ? resolveFilePreviewReadTarget({ path: input.directory, workspaceRoot: input.workspaceRoot })
+    : { cwd: input.workspaceRoot, path: input.directory };
   if (!probe) return { kind: "file" };
   try {
-    await input.client.listDirectory(probe.cwd, probe.path);
+    const directory = await input.client.listDirectory(probe.cwd, probe.path);
+    const name = input.file.split(/[\\/]/).pop();
+    const match = directory.entries.find((entry) => entry.name === name);
+    if (match?.kind !== "directory") return { kind: "file" };
   } catch {
     return { kind: "file" };
   }
@@ -62,10 +75,7 @@ export type InlinePathDestination =
 export async function resolveInlinePathDestination(input: {
   target: InlinePathTarget;
   workspaceRoot: string;
-  client: {
-    listDirectory(root: string, path: string): Promise<unknown>;
-    getDirectorySuggestions: GetDirectorySuggestions;
-  } | null;
+  client: InlinePathClient | null;
   resolveRelativeFiles?: boolean;
   preserveResolvedFilePath?: boolean;
 }): Promise<InlinePathDestination | null> {
@@ -103,10 +113,7 @@ export async function resolveInlinePathDestination(input: {
 export function createInlinePathOpener(input: {
   pendingOpens?: "latest" | "all";
   workspaceRoot: string;
-  client: {
-    listDirectory(root: string, path: string): Promise<unknown>;
-    getDirectorySuggestions: GetDirectorySuggestions;
-  } | null;
+  client: InlinePathClient | null;
   resolveRelativeFiles?: boolean;
   preserveResolvedFilePath?: boolean;
   openFile: (location: WorkspaceFileLocation, disposition: OpenFileDisposition) => void;

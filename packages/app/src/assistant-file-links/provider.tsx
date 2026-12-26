@@ -12,13 +12,14 @@ import type { ToastApi } from "@/components/toast-host";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { InlinePathTarget } from "./parse";
+import type { InlinePathClient } from "./path-open";
 import type { AssistantFileLinkContext, GetDirectorySuggestions } from "./resolver";
 
 export interface AssistantFileLinkDaemonClient {
   readFileConditional?: import("@getpaseo/client/internal/daemon-client").DaemonClient["readFileConditional"];
   getDirectorySuggestions: GetDirectorySuggestions;
   /** Without it, a link to a folder is taken for a file. */
-  listDirectory?: (root: string, path: string) => Promise<unknown>;
+  listDirectory?: InlinePathClient["listDirectory"];
 }
 
 export interface AssistantFileLinkResolverConfig {
