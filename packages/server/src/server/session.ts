@@ -5431,27 +5431,31 @@ export class Session {
       const trimmed = title?.trim() ?? "";
       const nextTitle = trimmed.length === 0 ? null : trimmed;
       const updatedAt = new Date().toISOString();
+      // Clients re-send unchanged titles often. The registry persists only changed
+      // title state in its atomic sidecar and reports whether a broadcast is needed.
       let titleChanged = false;
-      // Clients re-send unchanged titles often. Returning the existing record keeps
-      // that a no-op: no updatedAt bump, no registry write, no broadcast.
-      const updated = await this.workspaceRegistry.update(workspaceId, (existing) => {
-        if (
-          existing.title === nextTitle &&
-          existing.autoTitle === false &&
-          existing.titleManuallySet === true
-        ) {
-          return existing;
-        }
-        titleChanged = true;
-        return {
-          ...existing,
-          title: nextTitle,
-          autoTitle: false,
-          titleManuallySet: true,
-          updatedAt,
-        };
-      });
-      if (!updated) {
+      const update = this.workspaceRegistry.updateTitle
+        ? await this.workspaceRegistry.updateTitle(workspaceId, nextTitle, updatedAt)
+        : await this.workspaceRegistry
+            .update(workspaceId, (existing) => {
+              if (
+                existing.title === nextTitle &&
+                existing.autoTitle === false &&
+                existing.titleManuallySet === true
+              ) {
+                return existing;
+              }
+              titleChanged = true;
+              return {
+                ...existing,
+                title: nextTitle,
+                autoTitle: false,
+                titleManuallySet: true,
+                updatedAt,
+              };
+            })
+            .then((record) => (record ? { record, changed: titleChanged } : null));
+      if (!update) {
         this.emit({
           type: "workspace.title.set.response",
           payload: {
@@ -5476,7 +5480,7 @@ export class Session {
         },
       });
 
-      if (titleChanged) await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
+      if (update.changed) await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
     } catch (error) {
       this.sessionLogger.error(
         { err: error, workspaceId, requestId },
@@ -9495,7 +9499,8 @@ export class Session {
       ...(await this.workspaceBackgroundIntent(request.background, request.callerAgentId)),
     });
 
-    if (request.title?.trim()) await this.markWorkspaceTitleManuallySet(result.workspace.workspaceId);
+    if (request.title?.trim())
+      await this.markWorkspaceTitleManuallySet(result.workspace.workspaceId);
     const descriptor = await this.describeCreatedWorktreeWorkspace(result);
     await this.emitCreatedWorkspaceUpdate(
       descriptor,
