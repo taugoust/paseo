@@ -545,6 +545,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         createInlinePathOpener({
           workspaceRoot,
           resolveRelativeFiles: true,
+          // The file pane can belong to a workspace whose root differs from this agent's cwd.
+          preserveResolvedFilePath: true,
           client,
           openFile: openInlineFile,
           openDirectory: openInlineDirectory,

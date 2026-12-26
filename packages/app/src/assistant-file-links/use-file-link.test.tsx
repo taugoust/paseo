@@ -7,7 +7,7 @@ import React, { useCallback, useMemo, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ToastApi } from "@/components/toast-host";
 import type { InlinePathTarget } from "./parse";
-import { AssistantFileLinkResolverProvider } from "./provider";
+import { AssistantFileLinkResolverProvider, type AssistantFileLinkDaemonClient } from "./provider";
 import type { DirectorySuggestionResult } from "./resolver";
 import { useAssistantFileLinkActions, useFileLink } from "./use-file-link";
 import type { OpenFileDisposition } from "@/workspace/file-open";
@@ -68,7 +68,7 @@ interface TestClient {
     matchMode: "suffix";
     limit: number;
   }) => Promise<DirectorySuggestionResult>;
-  listDirectory?: (root: string, path: string) => Promise<unknown>;
+  listDirectory?: AssistantFileLinkDaemonClient["listDirectory"];
 }
 
 function createQueryClient(): QueryClient {
@@ -359,8 +359,8 @@ describe("inspecting a link before acting on it", () => {
       getDirectorySuggestions: async ({ query }) =>
         resolvedSuggestions(query === "notes.md" ? [{ path: "docs/notes.md", kind: "file" }] : []),
       listDirectory: async (_root, path) => {
-        if (path !== "src/utils") throw new Error("not a directory");
-        return {};
+        if (path !== "src") throw new Error("not a directory");
+        return { entries: [{ name: "utils", kind: "directory" }] };
       },
     };
     return renderHook(() => useAssistantFileLinkActions(), {
