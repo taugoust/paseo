@@ -63,7 +63,6 @@ $PASEO_HOME/
 ├── projects/
 │   ├── projects.json                    # Project registry
 │   ├── workspaces.v2.json               # Workspace registry: every workspace, with or without a project
-│   ├── workspaces.v2.json.titles.json   # Atomic title overrides for cheap workspace title updates
 │   ├── workspaces.json                  # Superseded registry, read once to create workspaces.v2.json
 │   ├── workspace-labels.json            # Shared host-local label catalog
 │   ├── workspace-labels.transaction.json # Recoverable catalog/assignment compound commit

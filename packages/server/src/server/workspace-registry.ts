@@ -1,5 +1,4 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 
 import type { Logger } from "pino";
@@ -130,15 +129,6 @@ const PersistedWorkspaceRecordSchema = z.object({
 export type PersistedProjectRecord = z.infer<typeof PersistedProjectRecordSchema>;
 export type PersistedWorkspaceRecord = z.infer<typeof PersistedWorkspaceRecordSchema>;
 
-type WorkspaceTitleOverride = Pick<
-  PersistedWorkspaceRecord,
-  "title" | "autoTitle" | "titleManuallySet" | "updatedAt"
-> & { baseFingerprint: string };
-
-function fingerprintRecord(record: PersistedWorkspaceRecord): string {
-  return createHash("sha256").update(JSON.stringify(record)).digest("hex");
-}
-
 export interface WorkspaceMutation {
   kind: "upsert" | "archive" | "remove";
   workspaceId: string;
@@ -188,11 +178,6 @@ export interface ProjectRegistry {
 
 export interface WorkspaceRegistry {
   initialize(): Promise<void>;
-  updateTitle?(
-    workspaceId: string,
-    title: string | null,
-    updatedAt: string,
-  ): Promise<{ record: PersistedWorkspaceRecord; changed: boolean } | null>;
   existsOnDisk(): Promise<boolean>;
   listAll(): Promise<PersistedWorkspaceRecord[]>;
   listActive(): Promise<PersistedWorkspaceRecord[]>;
@@ -383,10 +368,6 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     this.loaded = true;
   }
 
-  protected async writeStagedRecords(records: readonly TRecord[]): Promise<void> {
-    await this.writeRecords(this.filePath, records);
-  }
-
   protected async mutateMany(
     updater: (records: ReadonlyMap<string, TRecord>) => readonly TRecord[],
   ): Promise<TRecord[]> {
@@ -404,7 +385,6 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     hooks?: {
       forcePersist?: (result: TResult) => boolean;
       beforeWrite?: (records: readonly TRecord[]) => Promise<void>;
-      writeRecords?: (records: readonly TRecord[]) => Promise<void>;
       afterWrite?: () => Promise<void>;
       afterCommit?: () => void;
     },
@@ -426,9 +406,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       if (!recordsChanged && !hooks?.forcePersist?.(result)) return result;
       const records = Array.from(staged.values());
       await hooks?.beforeWrite?.(records);
-      if (recordsChanged) {
-        await (hooks?.writeRecords ?? ((next) => this.writeStagedRecords(next)))(records);
-      }
+      if (recordsChanged) await this.writeRecords(this.filePath, records);
       await hooks?.afterWrite?.();
       if (recordsChanged) {
         this.cache.clear();
@@ -617,8 +595,6 @@ export class FileBackedWorkspaceRegistry
   private readonly deferredWaiters = new Map<string, Set<() => void>>();
 
   private readonly legacyFilePath: string | null;
-  private readonly titleOverridesPath: string;
-  private titleOverrides = new Map<string, WorkspaceTitleOverride>();
 
   /**
    * `filePath` is `workspaces.v2.json`. `legacyFilePath` is the `workspaces.json` it replaces,
@@ -644,90 +620,6 @@ export class FileBackedWorkspaceRegistry
       writeRecords: options?.writeRecords,
     });
     this.legacyFilePath = options?.legacyFilePath ?? null;
-    this.titleOverridesPath = `${filePath}.titles.json`;
-  }
-
-  async updateTitle(
-    workspaceId: string,
-    title: string | null,
-    updatedAt: string,
-  ): Promise<{ record: PersistedWorkspaceRecord; changed: boolean } | null> {
-    let nextOverrides: typeof this.titleOverrides | null = null;
-    let changed = false;
-    const record = await this.mutateCache(
-      (records) => {
-        const existing = records.get(workspaceId);
-        if (!existing) return null;
-        if (
-          existing.title === title &&
-          existing.autoTitle === false &&
-          existing.titleManuallySet === true
-        ) {
-          return existing;
-        }
-        const updated = PersistedWorkspaceRecordSchema.parse({
-          ...existing,
-          title,
-          autoTitle: false,
-          titleManuallySet: true,
-          updatedAt,
-        });
-        records.set(workspaceId, updated);
-        changed = true;
-        nextOverrides = new Map(this.titleOverrides);
-        nextOverrides.set(workspaceId, {
-          title,
-          autoTitle: false,
-          titleManuallySet: true,
-          updatedAt,
-          baseFingerprint:
-            this.titleOverrides.get(workspaceId)?.baseFingerprint ?? fingerprintRecord(existing),
-        });
-        return updated;
-      },
-      {
-        writeRecords: async () => {
-          if (!nextOverrides) return;
-          await writeJsonFileAtomic(this.titleOverridesPath, Object.fromEntries(nextOverrides));
-        },
-        afterWrite: async () => {
-          if (nextOverrides) this.titleOverrides = nextOverrides;
-        },
-      },
-    );
-    return record ? { record, changed } : null;
-  }
-
-  protected override async writeStagedRecords(
-    records: readonly PersistedWorkspaceRecord[],
-  ): Promise<void> {
-    await super.writeStagedRecords(records);
-    if (this.titleOverrides.size === 0) return;
-    const recordsById = new Map(records.map((record) => [record.workspaceId, record]));
-    const nextOverrides = new Map<string, WorkspaceTitleOverride>();
-    for (const [workspaceId, override] of this.titleOverrides) {
-      const record = recordsById.get(workspaceId);
-      if (
-        record &&
-        record.title === override.title &&
-        record.autoTitle === override.autoTitle &&
-        record.titleManuallySet === override.titleManuallySet
-      ) {
-        nextOverrides.set(workspaceId, { ...override, baseFingerprint: fingerprintRecord(record) });
-      }
-    }
-    try {
-      await writeJsonFileAtomic(this.titleOverridesPath, Object.fromEntries(nextOverrides));
-      this.titleOverrides = nextOverrides;
-    } catch (error) {
-      // The full registry now contains the staged records, so old fingerprints are stale.
-      // Keep that durable state authoritative and rebuild the sidecar on the next title edit.
-      this.logger.error(
-        { err: error, filePath: this.titleOverridesPath },
-        "Failed to refresh workspace title overrides after registry write",
-      );
-      this.titleOverrides.clear();
-    }
   }
 
   override existsOnDisk(): Promise<boolean> {
@@ -737,46 +629,14 @@ export class FileBackedWorkspaceRegistry
     });
   }
 
-  protected override async readStoredRecords(): Promise<PersistedWorkspaceRecord[]> {
-    const records = await loadWorkspaceRecords({
+  protected override readStoredRecords(): Promise<PersistedWorkspaceRecord[]> {
+    return loadWorkspaceRecords({
       filePath: this.filePath,
       legacyFilePath: this.legacyFilePath,
       schema: PersistedWorkspaceRecordSchema,
       writeRecords: this.writeRecords,
       logger: this.logger,
     });
-    try {
-      const stored = z
-        .record(
-          z.string(),
-          z.object({
-            title: z.string().nullable(),
-            autoTitle: z.boolean(),
-            titleManuallySet: z.boolean(),
-            updatedAt: z.string(),
-            baseFingerprint: z.string(),
-          }),
-        )
-        .parse(JSON.parse(await fs.readFile(this.titleOverridesPath, "utf8")));
-      const storedOverrides = new Map(Object.entries(stored));
-      this.titleOverrides.clear();
-      return records.map((record) => {
-        const override = storedOverrides.get(record.workspaceId);
-        if (!override || override.baseFingerprint !== fingerprintRecord(record)) return record;
-        this.titleOverrides.set(record.workspaceId, override);
-        return PersistedWorkspaceRecordSchema.parse({ ...record, ...override });
-      });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        this.titleOverrides.clear();
-        return records;
-      }
-      this.logger.error(
-        { err: error, filePath: this.titleOverridesPath },
-        "Failed to load workspace title overrides",
-      );
-      throw error;
-    }
   }
 
   subscribeToMutations(
