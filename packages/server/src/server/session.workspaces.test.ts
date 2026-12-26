@@ -10137,7 +10137,7 @@ test("workspace.title.set.request stores the title and emits an updated descript
   });
 });
 
-test("workspace.title.set.request with an unchanged title writes the registry once", async () => {
+test("workspace.title.set.request writes changed titles atomically without rewriting the registry", async () => {
   const workdir = mkdtempSync(path.join(tmpdir(), "paseo-title-unchanged-"));
   try {
     let writes = 0;
@@ -10170,6 +10170,11 @@ test("workspace.title.set.request with an unchanged title writes the registry on
         workspaceRegistry,
       }),
     );
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sub-workspaces",
+      subscribe: { subscriptionId: "sub-workspaces" },
+    });
 
     for (const requestId of ["req-title-1", "req-title-2"]) {
       await session.handleMessage({
@@ -10181,7 +10186,8 @@ test("workspace.title.set.request with an unchanged title writes the registry on
     }
     const stored = await workspaceRegistry.get("ws-1");
 
-    expect(writes).toBe(1);
+    expect(writes).toBe(0);
+    expect(emitted.filter((message) => message.type === "workspace_update")).toHaveLength(1);
     expect(
       emitted
         .filter((message) => message.type === "workspace.title.set.response")
@@ -10191,6 +10197,44 @@ test("workspace.title.set.request with an unchanged title writes the registry on
       expect.objectContaining({ requestId: "req-title-2", accepted: true, title: "Payments work" }),
     ]);
     expect(stored?.title).toBe("Payments work");
+    const sidecarReloadedRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      asSessionLogger(createTestLogger()),
+    );
+    const sidecarReloaded = await sidecarReloadedRegistry.get("ws-1");
+    expect(sidecarReloaded).toMatchObject({
+      title: "Payments work",
+      autoTitle: false,
+      titleManuallySet: true,
+    });
+    await sidecarReloadedRegistry.update("ws-1", (record) => ({
+      ...record,
+      displayName: "renamed",
+      updatedAt: "2026-03-01T12:01:00.000Z",
+    }));
+    const reloadedRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      asSessionLogger(createTestLogger()),
+    );
+    const reloaded = await reloadedRegistry.get("ws-1");
+    expect(reloaded).toMatchObject({ title: "Payments work", displayName: "renamed" });
+    await reloadedRegistry.upsert({
+      ...reloaded!,
+      title: null,
+      autoTitle: true,
+      titleManuallySet: false,
+      updatedAt: "2026-03-01T12:02:00.000Z",
+    });
+    const replacedRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      asSessionLogger(createTestLogger()),
+    );
+    expect(await replacedRegistry.get("ws-1")).toMatchObject({
+      title: null,
+      autoTitle: true,
+      titleManuallySet: false,
+      displayName: "renamed",
+    });
   } finally {
     rmSync(workdir, { recursive: true, force: true });
   }
