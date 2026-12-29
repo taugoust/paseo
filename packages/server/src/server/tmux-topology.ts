@@ -357,7 +357,7 @@ export class TmuxTopology {
     { socket: string; pane: string; terminalId: string; workspaceId: string }
   >();
   private paneAgents = new Map<string, AgentPane>();
-  // Successful successor retirements are close receipts, not live pane ownership.
+  // Confirmed exact-owner retirements are close receipts, not live pane ownership.
   private retiredAgents = new Map<string, AgentPane>();
   private queue: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setInterval>;
@@ -856,6 +856,7 @@ export class TmuxTopology {
         return false;
       // Automatic cleanup retains its legacy void contract; explicit close needs confirmation.
       const archived = await this.options.archiveAgent(record.agentId, record.workspaceId);
+      if (archived === true) this.retiredAgents.set(record.agentId, record);
       return requireConfirmation ? archived === true : archived !== false;
     } finally {
       await release();
