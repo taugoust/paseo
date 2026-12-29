@@ -197,7 +197,9 @@ await writeFile(
   `#!/bin/sh\nexec '${process.execPath}' --preserve-symlinks --preserve-symlinks-main '${join(installed, "packages/cli/dist/index.js")}' "$@"\n`,
   { mode: 0o700 },
 );
-const envExecutable = await realpath(join(runtimeBin, "env"));
+// Keep argv[0]: Nix coreutils dispatches its env applet by the symlink basename.
+const envExecutable = join(runtimeBin, "env");
+assert((await realpath(envExecutable)).startsWith("/nix/store/"));
 env.PATH = `${root}/bin:${workerBin}:${runtimeBin}`;
 const privatePaths = [
   "HOME",
