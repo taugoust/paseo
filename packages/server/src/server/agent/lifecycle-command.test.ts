@@ -217,6 +217,7 @@ describe("agent lifecycle commands", () => {
       });
       const run = vi.fn(async () => "");
       const replacement: Snapshot = {
+        backend: "tmux",
         socket,
         serverId: "99999998:1:2",
         sessions: [
@@ -237,6 +238,7 @@ describe("agent lifecycle commands", () => {
             command: "bash",
             infrastructure: false,
             agent: false,
+            observation: { id: "%1", title: "%1" } as Snapshot["panes"][number]["observation"],
           },
         ],
       };
@@ -292,7 +294,6 @@ describe("agent lifecycle commands", () => {
         };
         const topology = new TmuxTopology({
           paseoHome: home,
-          hcSnapshot: async () => [],
           logger,
           snapshot,
           run,

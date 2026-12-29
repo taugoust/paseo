@@ -1,4 +1,4 @@
-import { getTmuxTopology } from "../../tmux-topology.js";
+import { getTmuxTopology, isTopologyId } from "../../tmux-topology.js";
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
@@ -176,9 +176,7 @@ export function createWorkspaceProvisioningService(deps: {
       topology &&
       (!input.requestedWorkspaceId || !topology.hasWorkspace(input.requestedWorkspaceId))
     ) {
-      throw new Error(
-        `Import requires an explicit projected ${input.requestedWorkspaceId?.startsWith("wks_herdr_") ? "hc/Herdr" : "tmux"} workspaceId`,
-      );
+      throw new Error("Import requires an explicit projected terminal workspaceId");
     }
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
@@ -871,7 +869,7 @@ export function createWorkspaceProvisioningService(deps: {
     workspaceCwd?: string,
     workspaceCheckout?: Awaited<ReturnType<WorkspaceGitService["getCheckout"]>>,
   ): Promise<PersistedProjectRecord> {
-    if (project.projectId.startsWith("prj_tmux_")) return project;
+    if (isTopologyId(project.projectId, "prj")) return project;
     const projectCheckout =
       workspaceCwd && workspaceCheckout && areEquivalentPaths(project.rootPath, workspaceCwd)
         ? workspaceCheckout

@@ -26,7 +26,7 @@ import {
 import type { WorkspaceBaseBranchSetRequest } from "@getpaseo/protocol/messages";
 
 import { searchTimeline } from "./agent/chat-search/index.js";
-import { getTmuxTopology } from "./tmux-topology.js";
+import { getTmuxTopology, isTopologyId } from "./tmux-topology.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
 import type {
@@ -5157,9 +5157,7 @@ export class Session {
     force: boolean,
   ): Promise<boolean> {
     const topology = getTmuxTopology();
-    if (topology && projectId.startsWith("prj_herdr_"))
-      throw new Error("Managed Herdr projects are removed by their harness owner");
-    if (!topology || !projectId.startsWith("prj_tmux_")) return true;
+    if (!topology || !isTopologyId(projectId, "prj")) return true;
     if (!force && this.supports(CLIENT_CAPS.workspaceArchiveWarnings)) {
       const workspaces = (await this.workspaceRegistry.listActive()).filter(
         (workspace) => workspace.projectId === projectId,
@@ -9497,7 +9495,8 @@ export class Session {
       ...(await this.workspaceBackgroundIntent(request.background, request.callerAgentId)),
     });
 
-    if (request.title?.trim()) await this.markWorkspaceTitleManuallySet(result.workspace.workspaceId);
+    if (request.title?.trim())
+      await this.markWorkspaceTitleManuallySet(result.workspace.workspaceId);
     const descriptor = await this.describeCreatedWorktreeWorkspace(result);
     await this.emitCreatedWorkspaceUpdate(
       descriptor,

@@ -2,7 +2,7 @@ import {
   hasIndependentHistory,
   resolveIndependentCwd,
 } from "./providers/pi/independent-session.js";
-import { getTmuxTopology } from "../tmux-topology.js";
+import { getTmuxTopology, isTopologyId } from "../tmux-topology.js";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -2657,7 +2657,7 @@ export class AgentManager {
     ({ config, options } = await this.applyAgentCreateHooks(config, options));
     if (hasIndependentHistory(config)) config = { ...config, cwd: resolveIndependentCwd(config) };
     const topology = getTmuxTopology();
-    if (topology && config.provider === "pi" && !topology.isHcWorkspace(options.workspaceId)) {
+    if (topology && config.provider === "pi") {
       const workspaceId =
         options.workspaceId ??
         (await topology.createWorkspace(undefined, config.cwd, options.initialTitle ?? undefined))
@@ -5100,7 +5100,7 @@ export class AgentManager {
         !record ||
         record.provider !== "pi" ||
         record.workspaceId !== workspaceId ||
-        !workspaceId.startsWith("wks_tmux_")
+        !isTopologyId(workspaceId, "wks")
       )
         return false;
       const archivedAt = record.archivedAt ?? new Date().toISOString();

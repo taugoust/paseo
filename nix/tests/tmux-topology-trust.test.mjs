@@ -9,30 +9,24 @@ import { stripTypeScriptTypes } from "node:module";
 const install = process.env.PASEO_INSTALL;
 if (!install) throw new Error("Set PASEO_INSTALL to installed lib/paseo directory");
 const server = path.join(install, "packages/server/dist/server/server");
-const schema = pathToFileURL(path.join(server, "workspace-registry.js")).href;
+// Resolve the source's relative and terminal imports to the installed build.
 const source = (await fs.readFile(new URL("./tmux-topology.ts", import.meta.url), "utf8"))
-  .replaceAll('from "./workspace-registry.js";', `from "${schema}";`)
-  .replaceAll(
-    '"@taugoust/pi-terminal/tmux"',
+  .replace(/"@taugoust\/pi-terminal\/([a-z-]+)"/g, (_, name) =>
     JSON.stringify(
-      pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/tmux.js")).href,
-    ),
-  )
-  .replaceAll(
-    '"@taugoust/pi-terminal/presentation"',
-    JSON.stringify(
-      pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
-        .href,
+      pathToFileURL(path.join(install, `node_modules/@taugoust/pi-terminal/dist/${name}.js`)).href,
     ),
   )
   .replace(
-    '"./managed-hc-topology.js"',
-    JSON.stringify(pathToFileURL(path.join(server, "managed-hc-topology.js")).href),
+    /from "(\.\.?\/[^"]+\.js)"/g,
+    (_, file) => `from ${JSON.stringify(pathToFileURL(path.join(server, file)).href)}`,
   );
 const { TmuxTopology, topologyId } = await import(
   process.env.PASEO_TOPOLOGY_COMPILED === "1"
     ? pathToFileURL(path.join(server, "tmux-topology.js")).href
     : `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source, { mode: "transform" })).toString("base64")}`
+);
+const { TmuxTopologyBackend } = await import(
+  pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/topology.js")).href
 );
 const {
   assertWorkspaceAutomationAllowedForWorkspace: allowed,
@@ -43,10 +37,16 @@ const trust = { kind: "change_request", forge: "github", number: 42, headReposit
 async function fixture(t) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "paseo-trust-"));
   const state = {
+    backend: "tmux",
     socket: path.join(home, "socket"),
     serverId: "1:start:inode",
     sessions: [],
     panes: [],
+  };
+  const snapshotOf = () => {
+    const snapshot = structuredClone(state);
+    for (const pane of snapshot.panes) pane.observation = { id: pane.id, title: pane.id };
+    return snapshot;
   };
   const journal = path.join(home, "tmux-pending-trust.json");
   const projects = new Map(),
@@ -74,7 +74,6 @@ async function fixture(t) {
   };
   const options = {
     paseoHome: home,
-    hcSnapshot: async () => [],
     launchDirectory: path.join(home, "launches"),
     workspaceRegistry,
     // Keeps what the topology publishes: creating a window checks its project is registered.
@@ -95,7 +94,7 @@ async function fixture(t) {
     sockets: async () => [state.socket],
     snapshot: async () => {
       if (fault.snapshot) throw new Error("snapshot fault");
-      return structuredClone(state);
+      return snapshotOf();
     },
     run: async (_socket, args) => {
       commands.push(args);
@@ -135,21 +134,23 @@ async function fixture(t) {
       return "";
     },
   };
-  options.backend = {
-    createContainer: async (socket, root, launch) => {
-      const result = await options.run(socket, [
-        launch.newRoot ? "new-session" : "new-window",
-        "-c",
-        launch.cwd,
-        "-n",
-        launch.name,
-      ]);
-      const [rootId, containerId] = launch.newRoot ? result.split("\x1f") : [root, result];
-      return { rootId, containerId, paneId: "%1" };
-    },
-    setTitle: (socket, target, title) =>
-      options.run(socket, ["rename-window", "-t", target.id, title]),
-  };
+  options.backends = [
+    Object.assign(new TmuxTopologyBackend(), {
+      createContainer: async (socket, root, launch) => {
+        const result = await options.run(socket, [
+          launch.newRoot ? "new-session" : "new-window",
+          "-c",
+          launch.cwd,
+          "-n",
+          launch.name,
+        ]);
+        const [rootId, containerId] = launch.newRoot ? result.split("\x1f") : [root, result];
+        return { rootId, containerId, paneId: "%1" };
+      },
+      setTitle: (socket, target, title) =>
+        options.run(socket, ["rename-window", "-t", target.id, title]),
+    }),
+  ];
   function fresh() {
     const topology = new TmuxTopology(options);
     instances.push(topology);
@@ -165,6 +166,7 @@ async function fixture(t) {
   const id = (n) => topologyId("wks", state.socket, state.serverId, `@${n}`);
   return {
     topology,
+    snapshotOf,
     fresh,
     options,
     state,
@@ -186,7 +188,7 @@ for (const creation of ["session", "window"])
       let project;
       if (creation === "window") {
         f.state.sessions.push({ id: "$1", name: "existing", cwd: "/same", infrastructure: false });
-        await f.topology.applySnapshot(structuredClone(f.state));
+        await f.topology.applySnapshot(f.snapshotOf());
         project = topologyId("prj", f.state.socket, f.state.serverId, "$1");
       }
       f.fault[failure] = true;
@@ -213,7 +215,7 @@ for (const creation of ["session", "window"])
       assert.equal(f.state.panes[0].windowName, "requested");
       assert.equal(JSON.parse(await fs.readFile(f.journal, "utf8")).pending[0].published, true);
       assert.equal(await approve(f.workspaceRegistry, f.id(1)), true);
-      await restarted.applySnapshot(structuredClone(f.state));
+      await restarted.applySnapshot(f.snapshotOf());
       await allowed(f.workspaceRegistry, f.id(1));
     });
   }
@@ -275,7 +277,7 @@ for (const damage of ["malformed", "invalid", "inaccessible", "missing", "lost-m
     if (damage === "missing") await fs.rm(f.journal);
     if (damage === "lost-marker") f.state.panes[0].windowName = "renamed before recovery";
     const restarted = f.fresh();
-    await assert.rejects(restarted.applySnapshot(structuredClone(f.state)));
+    await assert.rejects(restarted.applySnapshot(f.snapshotOf()));
     await restarted.start().catch(() => {});
     restarted.stop();
     assert.equal(f.records.size, 0);
@@ -295,10 +297,7 @@ test("ambiguous duplicate bound workspace evidence fails closed", async (t) => {
   });
   await fs.writeFile(f.journal, JSON.stringify(saved));
   const restarted = f.fresh();
-  await assert.rejects(
-    restarted.applySnapshot(structuredClone(f.state)),
-    /Invalid pending tmux trust/,
-  );
+  await assert.rejects(restarted.applySnapshot(f.snapshotOf()), /Invalid pending tmux trust/);
   assert.equal(f.records.size, 0);
 });
 
@@ -316,10 +315,10 @@ test("bound absent window retires intent, but hidden window does not", async (t)
   await assert.rejects(f.topology.createWorkspace(undefined, "/same", "requested", trust));
   f.state.panes[0].infrastructure = true;
   f.fault.registry = false;
-  await f.topology.applySnapshot(structuredClone(f.state));
+  await f.topology.applySnapshot(f.snapshotOf());
   assert.equal(JSON.parse(await fs.readFile(f.journal, "utf8")).pending.length, 1);
   f.state.panes = [];
-  await f.topology.applySnapshot(structuredClone(f.state));
+  await f.topology.applySnapshot(f.snapshotOf());
   assert.deepEqual(JSON.parse(await fs.readFile(f.journal, "utf8")).pending, []);
 });
 

@@ -5,43 +5,31 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripTypeScriptTypes } from "node:module";
-import net from "node:net";
 import { createHash } from "node:crypto";
 
 // Use the shipped registry schema, not a permissive test-only copy. No tmux command
 // is executed: every topology process boundary is injected below.
 const install = process.env.PASEO_INSTALL;
 if (!install) throw new Error("Set PASEO_INSTALL to installed lib/paseo directory");
-const schema = pathToFileURL(
-  path.join(install, "packages/server/dist/server/server/workspace-registry.js"),
-).href;
+const { TmuxTopologyBackend, HerdrTopologyBackend } = await import(
+  pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/topology.js")).href
+);
+// Resolve the source's relative and terminal imports to the installed build.
 const source = (
   await fs.readFile(
     process.env.PASEO_TOPOLOGY_SOURCE ?? new URL("./tmux-topology.ts", import.meta.url),
     "utf8",
   )
 )
-  .replace('from "./workspace-registry.js";', `from "${schema}";`)
-  .replace('from "./workspace-registry.js";', `from "${schema}";`)
-  .replaceAll(
-    '"@taugoust/pi-terminal/tmux"',
+  .replace(/"@taugoust\/pi-terminal\/([a-z-]+)"/g, (_, name) =>
     JSON.stringify(
-      pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/tmux.js")).href,
-    ),
-  )
-  .replaceAll(
-    '"@taugoust/pi-terminal/presentation"',
-    JSON.stringify(
-      pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
-        .href,
+      pathToFileURL(path.join(install, `node_modules/@taugoust/pi-terminal/dist/${name}.js`)).href,
     ),
   )
   .replace(
-    '"./managed-hc-topology.js"',
-    JSON.stringify(
-      pathToFileURL(path.join(install, "packages/server/dist/server/server/managed-hc-topology.js"))
-        .href,
-    ),
+    /from "(\.\.?\/[^"]+\.js)"/g,
+    (_, file) =>
+      `from ${JSON.stringify(pathToFileURL(path.join(path.join(install, "packages/server/dist/server/server"), file)).href)}`,
   );
 const code = stripTypeScriptTypes(source, { mode: "transform" });
 const {
@@ -49,9 +37,8 @@ const {
   projectSnapshot,
   topologyId,
   readSnapshot,
-  discoverSockets,
   startTmuxTopology,
-  tmuxSocketRoots,
+  topologyBackends,
   classifyPaneOwner,
   classifyBackgroundJobPane,
   classifyBackgroundJobLaunch,
@@ -202,6 +189,24 @@ function snapshot() {
     ],
   };
 }
+// Injected pane rows stand in for real tmux observations.
+function observed(rows) {
+  rows.backend ??= "tmux";
+  for (const pane of rows.panes)
+    pane.observation ??= {
+      id: pane.id,
+      sessionId: pane.sessionId,
+      containerId: pane.windowId,
+      containerName: pane.windowName,
+      cwd: pane.cwd,
+      currentCommand: pane.command,
+      title: pane.id,
+      processId: "",
+      exited: pane.dead,
+      tags: {},
+    };
+  return rows;
+}
 async function fixture(t) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "paseo-topology-test-"));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
@@ -270,14 +275,12 @@ async function fixture(t) {
   current.socket = path.join(home, "socket");
   const options = {
     paseoHome: home,
-    hcSnapshot: async () => [],
     launchDirectory: path.join(home, "launches"),
     projectRegistry: projects,
     workspaceRegistry: workspaces,
     terminalManager,
     logger: { warn() {} },
     sockets: async () => [current.socket],
-    snapshot: async () => structuredClone(current),
     run: async (socket, args) => {
       calls.push([socket, args]);
       if (args[0] === "split-window") {
@@ -307,43 +310,51 @@ async function fixture(t) {
       return "";
     },
   };
-  options.backend = {
-    createPane: async (socket, container, launch) => ({
-      paneId: await options.run(socket, [
-        "split-window",
-        "-d",
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-t",
-        container,
-        "-c",
-        launch.cwd,
-        ...Object.entries(launch.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
-      ]),
+  let snapshotSeam = async () => structuredClone(current);
+  Object.defineProperty(options, "snapshot", {
+    enumerable: true,
+    get: () => async (socket) => observed(await snapshotSeam(socket)),
+    set: (seam) => (snapshotSeam = seam),
+  });
+  options.backends = [
+    Object.assign(new TmuxTopologyBackend(), {
+      createPane: async (socket, container, launch) => ({
+        paneId: await options.run(socket, [
+          "split-window",
+          "-d",
+          "-P",
+          "-F",
+          "#{pane_id}",
+          "-t",
+          container,
+          "-c",
+          launch.cwd,
+          ...Object.entries(launch.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+        ]),
+      }),
+      createContainer: async (socket, root, launch) => {
+        const result = await options.run(socket, [
+          launch.newRoot ? "new-session" : "new-window",
+          "-d",
+          "-P",
+          "-F",
+          "ids",
+          ...(root ? ["-t", `${root}:`] : []),
+          "-c",
+          launch.cwd,
+          ...(launch.name ? ["-n", launch.name] : []),
+        ]);
+        const [rootId, containerId] = launch.newRoot ? result.split("\x1f") : [root, result];
+        return { rootId, containerId, paneId: "%9" };
+      },
+      setTitle: (socket, target, title) =>
+        options.run(socket, ["rename-window", "-t", target.id, title]),
+      setLayout: (socket, id) => options.run(socket, ["select-layout", "-t", id, "tiled"]),
+      closePane: (socket, id) => options.run(socket, ["kill-pane", "-t", id]),
+      closeContainer: (socket, id) => options.run(socket, ["kill-window", "-t", id]),
+      closeRootContainer: (socket, id) => options.run(socket, ["kill-session", "-t", id]),
     }),
-    createContainer: async (socket, root, launch) => {
-      const result = await options.run(socket, [
-        launch.newRoot ? "new-session" : "new-window",
-        "-d",
-        "-P",
-        "-F",
-        "ids",
-        ...(root ? ["-t", `${root}:`] : []),
-        "-c",
-        launch.cwd,
-        ...(launch.name ? ["-n", launch.name] : []),
-      ]);
-      const [rootId, containerId] = launch.newRoot ? result.split("\x1f") : [root, result];
-      return { rootId, containerId, paneId: "%9" };
-    },
-    setTitle: (socket, target, title) =>
-      options.run(socket, ["rename-window", "-t", target.id, title]),
-    setLayout: (socket, id) => options.run(socket, ["select-layout", "-t", id, "tiled"]),
-    closePane: (socket, id) => options.run(socket, ["kill-pane", "-t", id]),
-    closeContainer: (socket, id) => options.run(socket, ["kill-window", "-t", id]),
-    closeRootContainer: (socket, id) => options.run(socket, ["kill-session", "-t", id]),
-  };
+  ];
   const topology = new TmuxTopology(options);
   t.after(() => topology.stop());
   return {
@@ -400,9 +411,8 @@ test("host absolute pane proxy override is used without relying on PATH", async 
     else process.env.PASEO_TMUX_PANE_PROXY = before;
   });
   process.env.PASEO_TMUX_PANE_PROXY = "/nix/store/test/bin/paseo-tmux-pane";
-  const f = await fixture(t);
-  await f.topology.start();
-  assert.equal(f.creates[0].command, process.env.PASEO_TMUX_PANE_PROXY);
+  const [tmux] = await topologyBackends();
+  assert.equal(tmux.attach("/socket", { id: "%1" }).command, process.env.PASEO_TMUX_PANE_PROXY);
 });
 
 test("linked windows choose lowest numeric eligible session; owner changes preserve workspace ID", () => {
@@ -416,7 +426,7 @@ test("linked windows choose lowest numeric eligible session; owner changes prese
   assert.notEqual(linked.projectId, original.projectId);
 });
 
-test("import uses real schema, is idempotent, agent panes never get terminal resources", async (t) => {
+test("import uses real schema and is idempotent; an agent pane gets one interactive terminal", async (t) => {
   const f = await fixture(t);
   await f.topology.start();
   await f.topology.reconcile();
@@ -424,7 +434,7 @@ test("import uses real schema, is idempotent, agent panes never get terminal res
   assert.equal(f.workspaces.records.size, 2);
   assert.equal(f.projects.writes.length, 2);
   assert.equal(f.workspaces.writes.length, 2);
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 2);
   assert.equal(f.creates[0].args[1], f.current.socket);
   assert.deepEqual(f.calls, []);
   const index = JSON.parse(await fs.readFile(path.join(f.home, "tmux-topology.json"), "utf8"));
@@ -432,102 +442,101 @@ test("import uses real schema, is idempotent, agent panes never get terminal res
   assert.equal(JSON.stringify(index).includes("token"), false);
 });
 
-test("hc discovery ignores unmanaged runtimes without adopting or inspecting their terminals", async (t) => {
-  const { readManagedHc } = await import(
-    pathToFileURL(path.join(install, "packages/server/dist/server/server/managed-hc-topology.js"))
-      .href
-  );
-  const home = await fs.mkdtemp(path.join(tmpdir(), "paseo-unmanaged-hc-"));
-  const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
-  t.after(async () => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    await fs.rm(home, { recursive: true, force: true });
-  });
-  process.env.HOME = home;
-  process.env.PI_CODING_AGENT_DIR = path.join(home, "agent");
-  const directory = path.join(home, ".pi/paseo-bridge/runtimes");
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  await fs.writeFile(
-    path.join(directory, "root.json"),
-    JSON.stringify({
-      managed: false,
-      sessionFile: "/not-a-worker/session.jsonl",
-      presentation: { backend: "hc", socketPath: "/not-a-managed-core", address: "t1", herdr: {} },
-    }),
-    { mode: 0o600 },
-  );
-  assert.deepEqual(
-    await readManagedHc(
-      () => assert.fail("unmanaged runtime inspected"),
-      new Map(),
-      (error) => {
-        throw error;
-      },
-    ),
-    [],
-  );
-});
-
-test("managed hc groups use shared IDs and local attach close cannot mutate hosted work", async (t) => {
-  const { hcTerminalId, herdrProjectId, herdrWorkspaceId } = await import(
+test("a registered Pi in a Herdr pane is an agent with an interactive terminal and is never archived while live", async (t) => {
+  const { presentationTerminalId, herdrWorkspaceId } = await import(
     pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
       .href
   );
   const f = await fixture(t);
+  const home = process.env.HOME;
+  t.after(() => (process.env.HOME = home));
+  process.env.HOME = f.home;
+  const runtimes = path.join(f.home, ".pi/paseo-bridge/runtimes");
+  await fs.mkdir(runtimes, { recursive: true, mode: 0o700 });
+  await fs.chmod(f.home, 0o700);
+  const socket = path.join(f.home, "herdr.sock");
   const presentation = {
-    backend: "hc",
-    socketPath: "/private/hc.sock",
-    address: "t7",
-    herdr: {
-      backend: "herdr",
-      socketPath: "/private/herdr.sock",
-      socketInode: "123",
-      workspaceId: "ws1",
-      tabId: "ws1:t2",
-      paneId: "pane3",
-    },
+    backend: "herdr",
+    socketPath: socket,
+    socketInode: "7",
+    workspaceId: "w1",
+    tabId: "w1:t1",
+    paneId: "p1",
+    terminalId: "term1",
   };
-  f.options.hcSnapshot = async () => [{ presentation, cwd: "/same", name: "Private job" }];
-  f.options.hcExecutable = "/private/bin/hc";
+  await fs.writeFile(
+    path.join(runtimes, "root.json"),
+    JSON.stringify({
+      agentId: "root-agent",
+      pid: process.pid,
+      processStartToken: (await readPiProcessIdentity(String(process.pid))).startToken,
+      presentation,
+      cwd: "/same",
+    }),
+    { mode: 0o600 },
+  );
+  const pane = {
+    id: "p1",
+    sessionId: "w1",
+    containerId: "w1:t1",
+    containerName: "Tab",
+    cwd: "/same",
+    currentCommand: "node",
+    command: undefined,
+    title: "",
+    processId: "1",
+    exited: undefined,
+    tags: {},
+    presentation,
+  };
+  const state = { backend: "herdr", socket, serverId: "7", sessions: [], panes: [pane] };
+  state.sessions.push({ id: "w1", name: "Root", cwd: "/same", tags: {} });
+  const herdr = Object.assign(
+    new HerdrTopologyBackend({ executable: "/private/herdr", hcExecutable: "/private/hc" }),
+    { snapshot: async () => structuredClone(state) },
+  );
+  const associations = [];
+  const archived = [];
+  Object.assign(f.options, {
+    backends: [herdr],
+    sockets: async () => [socket],
+    snapshot: (server) => readSnapshot(server, herdr),
+    associateAgent: async (...args) => associations.push(args),
+    archiveAgent: async (...args) => archived.push(args) > 0,
+  });
+  f.topology = new TmuxTopology(f.options);
   await f.topology.start();
-  const id = hcTerminalId(presentation);
-  const workspaceId = herdrWorkspaceId(presentation.herdr);
-  assert.equal(f.topology.hasWorkspace(workspaceId), true);
-  assert.equal(f.topology.hasWorkspace("wks_herdr_unknown"), false);
-  assert.equal((await f.workspaces.get(workspaceId)).projectId, herdrProjectId(presentation.herdr));
+  const workspaceId = herdrWorkspaceId(presentation);
+  assert.deepEqual(associations, [["root-agent", workspaceId]]);
   assert.deepEqual(f.creates.at(-1), {
-    id,
+    id: presentationTerminalId(presentation),
     cwd: "/same",
     workspaceId,
-    name: "Private job",
-    command: "/private/bin/hc",
-    args: ["attach", "t7"],
-    env: { HC_SOCKET: "/private/hc.sock" },
+    name: "p1",
+    command: "/private/herdr",
+    args: ["terminal", "attach", "term1"],
+    env: { HERDR_SOCKET_PATH: socket },
   });
+  await assert.rejects(f.topology.closeTerminal(presentationTerminalId(presentation)));
+  state.panes = [];
   await f.topology.reconcile();
-  assert.equal(f.creates.filter((input) => input.id === id).length, 1);
-  assert.equal(await f.topology.closeTerminal(id), true);
-  assert.deepEqual(f.detaches, [id]);
-  await assert.rejects(f.topology.closeWorkspace(workspaceId));
-  assert.deepEqual(f.calls, []);
+  assert.deepEqual(archived, []);
+  f.topology.stop();
 });
 
-test("ordinary→agent and pane move detach proxies only, never kill user panes", async (t) => {
+test("ordinary→agent keeps its terminal and a pane move detaches the proxy only", async (t) => {
   const f = await fixture(t);
   await f.topology.start();
   f.current.panes[0].agent = true;
   await f.topology.reconcile();
-  assert.equal(f.detaches.length, 1);
+  assert.equal(f.detaches.length, 0);
   assert.deepEqual(f.calls, []);
   f.current.panes[0].agent = false;
   await f.topology.reconcile();
   f.current.panes[0].windowId = "@2";
   f.current.panes[0].sessionId = "$2";
   await f.topology.reconcile();
-  assert.equal(f.detaches.length, 2);
+  assert.equal(f.detaches.length, 1);
   assert.deepEqual(f.calls, []);
 });
 
@@ -536,10 +545,10 @@ test("dead panes get no pane bridge and a pane that dies loses its bridge", asyn
   f.current.panes[0].dead = true;
   await f.topology.start();
   await f.topology.reconcile();
-  assert.equal(f.creates.length, 0);
+  assert.equal(f.creates.length, 1);
   f.current.panes[0].dead = false;
   await f.topology.reconcile();
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 2);
   f.current.panes[0].dead = true;
   await f.topology.reconcile();
   assert.equal(f.detaches.length, 1);
@@ -562,7 +571,7 @@ test("UI terminal creation allocates pane in exact workspace and close alone kil
   assert.equal(f.creates.at(-1).name, "%9");
   assert.ok(f.calls[0][1].includes("TEST=ok"));
   await f.topology.reconcile();
-  assert.equal(f.creates.length, 2);
+  assert.equal(f.creates.length, 3);
   assert.equal(await f.topology.closeTerminal(terminal.id), true);
   assert.equal(await f.topology.closeTerminal(terminal.id), false);
   assert.equal(f.calls.at(-1)[1][0], "kill-pane");
@@ -597,6 +606,7 @@ test("first workspace binds a registered project to its tmux session and Pi plac
     JSON.parse((await f.topology.agentEnv(workspace.workspaceId, "pi-1")).PI_PASEO_TMUX_TARGET),
     {
       version: 1,
+      backend: "tmux",
       ...f.topology.placements.get(workspace.workspaceId),
     },
   );
@@ -652,6 +662,7 @@ test("workspace and root project submissions materialize windows/sessions; Pi en
   const env = await f.topology.agentEnv(workspace.workspaceId, "agent-1");
   assert.deepEqual(JSON.parse(env.PI_PASEO_TMUX_TARGET), {
     version: 1,
+    backend: "tmux",
     ...f.topology.placements.get(workspace.workspaceId),
   });
   assert.equal(env.PASEO_TMUX_WINDOW_ID, "@9");
@@ -678,11 +689,11 @@ test("failed socket is not death; server incarnation change detaches only; stale
   await assert.rejects(f.topology.createWorkspace(p.projectId, "/same"), /Stale/);
   assert.deepEqual(f.calls, []);
   await f.topology.reconcile();
-  assert.equal(f.detaches.length, 1);
+  assert.equal(f.detaches.length, 2);
   assert.deepEqual(f.calls, []);
 });
 
-test("tagged Pi follows window placement without replacing its TUI or creating a terminal", async (t) => {
+test("tagged Pi follows window placement without replacing its TUI", async (t) => {
   const f = await fixture(t);
   const associations = [];
   f.options.associateAgent = async (id, workspaceId) => associations.push([id, workspaceId]);
@@ -693,7 +704,7 @@ test("tagged Pi follows window placement without replacing its TUI or creating a
   f.current.panes[1].sessionId = "$10";
   await f.topology.reconcile();
   assert.notEqual(associations.at(-1)[1], before);
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 3);
   assert.deepEqual(f.calls, []);
 });
 
@@ -711,7 +722,7 @@ test("absent known socket retires projection; missing executable does not", asyn
   };
   await f.topology.reconcile();
   assert.equal(f.topology.placements.size, 0);
-  assert.equal(f.detaches.length, 1);
+  assert.equal(f.detaches.length, 2);
   assert.deepEqual(f.calls, []);
 });
 
@@ -746,7 +757,7 @@ test("stale missing-pane snapshot cannot archive a newly published successor", a
   const stale = structuredClone(f.current);
   stale.panes = stale.panes.filter((p) => p.id !== "%2");
   f.current.panes[1].id = "%41";
-  await f.topology.applySnapshot(stale);
+  await f.topology.applySnapshot(observed(stale));
   assert.deepEqual(archived, []);
   await f.topology.reconcile();
   assert.deepEqual(archived, []);
@@ -795,7 +806,7 @@ test("confirmed reap archives only tracked missing Pi pane once and never mutate
   await f.topology.reconcile();
   assert.deepEqual(archived, [["reaped-pi", owner.workspaceId]]);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.creates.length, 1); // unrelated ordinary pane survives
+  assert.equal(f.creates.length, 2); // unrelated ordinary pane survives
   const saved = JSON.parse(await fs.readFile(path.join(f.home, "tmux-topology.json"), "utf8"));
   assert.deepEqual(saved.agents, []);
 });
@@ -1020,7 +1031,7 @@ test("unknown startup owner is protected, verified same-pane successor retires o
     archived.map((a) => a[0]),
     ["old-pi"],
   );
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 3);
   assert.deepEqual(f.calls, []);
 });
 
@@ -1073,7 +1084,7 @@ test("Clara B->A same-pane ghost retires once, persisted restart and explicit cl
   assert.equal(await again.closeAgent(ghostB, f.workspace), true);
   assert.equal(await again.closeAgent(ghostB, f.workspace), true);
   assert.equal(f.archived.length, 1);
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 2);
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.detaches, []);
 });
@@ -1358,9 +1369,16 @@ test("explicit ghost close before reconciliation archives metadata, not successo
   assert.deepEqual(await savedAgents(f), []);
   assert.equal(f.current.panes[1].agentId, currentA);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 2);
 });
 
+// Fresh terminals: an incarnation change re-keys both, a moved agent pane re-attaches.
+const moved = {
+  "changed incarnation": 4,
+  "changed workspace": 3,
+  "old owner elsewhere": 3,
+  "other socket old owner": 3,
+};
 for (const guard of [
   "unknown owner",
   "legacy owner",
@@ -1425,7 +1443,7 @@ for (const guard of [
     // A live old agent elsewhere may update its binding, but must not archive.
     assert.ok((await savedAgents(f)).includes(ghostB));
     assert.deepEqual(f.calls, []);
-    assert.equal(f.creates.length, guard === "changed incarnation" ? 2 : 1);
+    assert.equal(f.creates.length, moved[guard] ?? 2);
   });
 }
 
@@ -1512,7 +1530,7 @@ test("automatic successor callback failure persists binding and retries idempote
   assert.deepEqual(f.archived, [[ghostB, f.workspace]]);
   assert.equal(attempts, 2);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 2);
 });
 
 test("successor callback failure keeps old binding until successful explicit retry", async (t) => {
@@ -1528,7 +1546,7 @@ test("successor callback failure keeps old binding until successful explicit ret
   assert.equal(await f.topology.closeAgent(ghostB, f.workspace), true);
   assert.deepEqual(f.archived, [[ghostB, f.workspace]]);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 2);
 });
 
 test("restart loads identity index and does not recreate existing proxies", async (t) => {
@@ -1538,7 +1556,7 @@ test("restart loads identity index and does not recreate existing proxies", asyn
   const again = new TmuxTopology(f.options);
   t.after(() => again.stop());
   await again.start();
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 2);
   assert.equal(again.placements.size, 2);
 });
 
@@ -1682,83 +1700,53 @@ test("job launch evidence validates creation, commit, completion and rejects sta
   assert.equal(await classifyBackgroundJobLaunch(pane, owner), false);
 });
 
-test("snapshot reader parses immutable IDs and infrastructure tags without live tmux", async (t) => {
+test("snapshot reader classifies backend observations and infrastructure tags", async (t) => {
   const f = await fixture(t);
   const socket = path.join(f.home, "snapshot-socket");
-  await fs.writeFile(socket, "fake socket inode");
-  const sep = "\x1f";
   let currentCommand = "node",
     jobPane = false,
     jobName = "Build the package",
     paneTitle = "pane-fallback";
-  const run = async (_socket, args) => {
-    if (args[0] === "display-message") return String(process.pid);
-    if (args[0] === "list-sessions")
-      return (
-        ["$2", "user", "/same", "", ""].join(sep) +
-        "\n" +
-        ["$0", "stage", "/same", "1", ""].join(sep)
-      );
-    assert.ok(args.at(-1).includes("#{@pi_background_job_name}"));
-    const jobId = jobPane ? `job-${"a".repeat(24)}` : "";
-    return [
-      "$2",
-      "@3",
-      "window",
-      "%4",
-      "/same",
-      currentCommand,
-      "",
-      "",
-      jobPane ? "" : "123",
-      jobPane ? "" : "agent-1",
-      jobPane ? "" : "abcd:1234",
-      jobId,
-      jobPane ? jobName : "",
-      jobPane ? paneTitle : "",
-      jobPane ? "123" : "",
-      jobPane ? "linux-proc:1234" : "",
-      "0",
-      "",
-    ].join(sep);
-  };
-  Object.assign(run, {
-    serverProcess: () => run(socket, ["display-message"]),
-    listRootContainers: async () =>
-      (await run(socket, ["list-sessions"])).split("\n").map((line) => {
-        const [rootId, name, cwd, pi, paseo] = line.split(sep);
-        return {
-          rootId,
-          name,
-          cwd,
-          tags: { "@pi_infrastructure": pi, "@paseo_infrastructure": paseo },
-        };
-      }),
-    listTopologyPanes: async (_socket, tags) => {
-      const f = (await run(socket, ["list-panes", tags.map((tag) => `#{${tag}}`).join(sep)])).split(
-        sep,
-      );
-      return [
+  const tags = (values) => ({ "@pi_infrastructure": "", "@paseo_infrastructure": "", ...values });
+  const run = {
+    snapshot: async () => ({
+      backend: "tmux",
+      socket,
+      serverId: "1:2:3",
+      sessions: [
+        { id: "$2", name: "user", cwd: "/same", tags: tags({}) },
+        { id: "$0", name: "stage", cwd: "/same", tags: tags({ "@pi_infrastructure": "1" }) },
+      ],
+      panes: [
         {
-          rootId: f[0],
-          containerId: f[1],
-          containerName: f[2],
-          paneId: f[3],
-          cwd: f[4],
-          currentCommand: f[5],
-          tags: Object.fromEntries(
-            tags.map((tag, index) => [tag, f[[6, 7, 8, 9, 10, 11, 12, 15][index]]]),
+          id: "%4",
+          sessionId: "$2",
+          containerId: "@3",
+          containerName: "window",
+          cwd: "/same",
+          currentCommand,
+          command: "",
+          title: jobPane ? paneTitle : "",
+          processId: jobPane ? "123" : "",
+          exited: false,
+          tags: tags(
+            jobPane
+              ? {
+                  "@pi_background_job_id": `job-${"a".repeat(24)}`,
+                  "@pi_background_job_name": jobName,
+                  "@pi_background_job_start_token": "linux-proc:1234",
+                }
+              : {
+                  "@paseo_pi_agent_pid": "123",
+                  "@paseo_agent_id": "agent-1",
+                  "@paseo_pi_agent_start_token": "abcd:1234",
+                },
           ),
-          title: f[13],
-          processId: f[14],
-          exited: f[16] === "1",
-          command: f[17],
         },
-      ];
-    },
-  });
+      ],
+    }),
+  };
   const s = await readSnapshot(socket, run, async () => ({ startToken: "abcd:1234", state: "S" }));
-  assert.match(s.serverId, new RegExp(`^${process.pid}:`));
   assert.equal(s.sessions[1].infrastructure, true);
   assert.equal(s.panes[0].agent, true);
   assert.equal(projectSnapshot(s).windows[0].tmuxWindowId, "@3");
@@ -1819,66 +1807,4 @@ test("snapshot reader parses immutable IDs and infrastructure tags without live 
   }));
   assert.equal(reusedPid.panes[0].backgroundJob, false);
   assert.equal(reusedPid.panes[0].backgroundJobName, undefined);
-});
-
-test("socket discovery includes XDG runtime socket and deduplicates symlink aliases", async (t) => {
-  const f = await fixture(t);
-  const runtime = path.join(f.home, "runtime");
-  const directory = path.join(runtime, `tmux-${process.getuid()}`);
-  await fs.mkdir(directory, { recursive: true });
-  const socket = path.join(directory, "default"),
-    alias = path.join(f.home, "alias");
-  const server = net.createServer();
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socket, resolve);
-  });
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  await fs.symlink(socket, alias);
-  const env = {
-    XDG_RUNTIME_DIR: runtime,
-    TMUX_TMPDIR: path.join(f.home, "empty"),
-    PASEO_TMUX_SOCKETS: JSON.stringify([alias]),
-  };
-  assert.deepEqual(await discoverSockets(env, path.join(f.home, "default-root")), [socket]);
-});
-
-test("configured tmux roots never replace the manual /tmp root", () => {
-  assert.deepEqual(
-    tmuxSocketRoots({ TMUX_TMPDIR: "/configured", XDG_RUNTIME_DIR: "/runtime" }, 123),
-    ["/tmp/tmux-123", "/configured/tmux-123", "/runtime/tmux-123"],
-  );
-  assert.deepEqual(tmuxSocketRoots({ TMUX_TMPDIR: "/tmp", XDG_RUNTIME_DIR: "/tmp" }, 123), [
-    "/tmp/tmux-123",
-  ]);
-});
-
-test("concurrent default/configured/runtime/explicit sockets are discovered and canonical aliases deduplicated", async (t) => {
-  const f = await fixture(t);
-  const roots = ["manual", "configured", "runtime", "explicit"].map((name) =>
-    path.join(f.home, name),
-  );
-  const sockets = [];
-  for (const root of roots) {
-    const directory = path.join(root, `tmux-${process.getuid()}`);
-    await fs.mkdir(directory, { recursive: true });
-    const socket = path.join(directory, "default");
-    sockets.push(socket);
-    const server = net.createServer();
-    await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(socket, resolve);
-    });
-    t.after(() => new Promise((resolve) => server.close(resolve)));
-  }
-  const alias = path.join(f.home, "manual-alias");
-  await fs.symlink(sockets[0], alias);
-  const env = {
-    TMUX_TMPDIR: roots[1],
-    XDG_RUNTIME_DIR: roots[2],
-    PASEO_TMUX_SOCKETS: JSON.stringify([sockets[3], alias]),
-    TMUX: `${sockets[2]},123,0`,
-  };
-  // All roots are test-owned. No live user tmux socket is queried or changed.
-  assert.deepEqual(await discoverSockets(env, roots[0]), sockets.sort());
 });

@@ -133,8 +133,6 @@ async function retireTopologyGhost(
   agentId: string,
   historyOnly: boolean,
 ): Promise<boolean> {
-  if (topology.isHcWorkspace(prior?.workspaceId))
-    throw new Error("Managed hc workers are archived by their harness owner");
   if (prior?.provider !== "pi") return false;
   const workspaceId = prior.workspaceId ?? undefined;
   if (!historyOnly && (await topology.archiveUnmappedAgent(agentId, workspaceId))) return true;

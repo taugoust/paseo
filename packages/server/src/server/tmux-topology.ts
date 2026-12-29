@@ -1,19 +1,30 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
-import { TmuxTerminal, decodeTmuxLaunchCommand } from "@taugoust/pi-terminal/tmux";
-import type { TerminalBackend } from "@taugoust/pi-terminal/types";
-import { hcTerminalId, herdrProjectId, herdrWorkspaceId } from "@taugoust/pi-terminal/presentation";
+import { decodeTmuxLaunchCommand } from "@taugoust/pi-terminal/tmux";
+import { presentationTerminalId } from "@taugoust/pi-terminal/presentation";
 import {
-  readManagedHc,
+  TmuxTopologyBackend,
+  HerdrTopologyBackend,
+  terminalTopologyId,
+  topologyPaneId,
+  type TerminalTopologyBackend,
+  topologyKinds,
+  type TopologyKind,
+  type TopologyPane,
+  type TopologySnapshot,
+} from "@taugoust/pi-terminal/topology";
+import {
   readPrivateRecord,
-  resolveHcExecutable,
-  type ManagedHcPane,
-} from "./managed-hc-topology.js";
+  readManagedPanes,
+  readLiveRuntimes,
+  type ManagedPane,
+} from "./managed-terminal-records.js";
+import { findExecutableWithoutProbing } from "../executable-resolution/executable-resolution.js";
+import { isTopologyId } from "./terminal-topology-id.js";
+export { isTopologyId } from "./terminal-topology-id.js";
 export { decodeTmuxLaunchCommand } from "@taugoust/pi-terminal/tmux";
 import path from "node:path";
 import { homedir } from "node:os";
-import { promisify } from "node:util";
 import type {
   ProjectRegistry,
   WorkspaceRegistry,
@@ -22,16 +33,28 @@ import type {
 import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 
-const exec = promisify(execFile);
-export function topologyBackend(): TmuxTerminal {
-  return new TmuxTerminal("tmux", {
-    utf8: true,
-    maxBuffer: 16 * 1024 * 1024,
-    timeoutMs: 10000,
-    trimOutput: "end",
-    newSessionScope: process.env.PASEO_TMUX_SYSTEMD_RUN,
-  });
+export async function topologyBackends(): Promise<TerminalTopologyBackend[]> {
+  const resolve = async (name: string) =>
+    (await findExecutableWithoutProbing(name, { cwd: process.cwd() })) ?? name;
+  return [
+    new TmuxTopologyBackend(
+      "tmux",
+      {
+        utf8: true,
+        maxBuffer: 16 * 1024 * 1024,
+        timeoutMs: 10000,
+        trimOutput: "end",
+        newSessionScope: process.env.PASEO_TMUX_SYSTEMD_RUN,
+      },
+      { proxy: process.env.PASEO_TMUX_PANE_PROXY },
+    ),
+    new HerdrTopologyBackend({
+      executable: await resolve(process.env.PASEO_HERDR_EXECUTABLE ?? "herdr"),
+      hcExecutable: await resolve(process.env.PASEO_HC_EXECUTABLE ?? "hc"),
+    }),
+  ];
 }
+/** Placement IDs are opaque backend IDs. Field names predate other backends. */
 export interface Placement {
   tmuxSocket: string;
   tmuxServerId: string;
@@ -60,8 +83,12 @@ export interface Pane {
   backgroundJobName?: string;
   managedLaunch?: boolean;
   dead?: boolean;
+  /** A hosted terminal shown at its last recorded viewer placement, without a viewer pane. */
+  detached?: boolean;
+  observation: TopologyPane;
 }
 export interface Snapshot {
+  backend: TopologyKind;
   socket: string;
   serverId: string;
   sessions: Session[];
@@ -91,46 +118,28 @@ interface Options {
   logger: { warn: (...args: unknown[]) => void };
   sockets?: () => Promise<string[]>;
   snapshot?: (socket: string) => Promise<Snapshot>;
-  backend?: TerminalBackend;
-  hcSnapshot?: () => Promise<ManagedHcPane[]>;
-  hcExecutable?: string;
+  backends?: TerminalTopologyBackend[];
   proxy?: string;
   associateAgent?: (agentId: string, workspaceId: string) => Promise<void>;
   isBackgroundAgent?: (agentId: string) => Promise<boolean>;
   archiveAgent?: (agentId: string, workspaceId: string) => Promise<boolean | void>;
 }
 export function topologyId(kind: string, ...parts: string[]): string {
-  return `${kind}_tmux_${createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 24)}`;
+  return terminalTopologyId(kind, "tmux", ...parts);
 }
-export function tmuxSocketRoots(
-  env: NodeJS.ProcessEnv = process.env,
-  uid: number = process.getuid!(),
-  defaultTmpDir = "/tmp",
-): string[] {
-  const roots = new Set([path.join(defaultTmpDir, `tmux-${uid}`)]);
-  if (env.TMUX_TMPDIR) roots.add(path.join(env.TMUX_TMPDIR, `tmux-${uid}`));
-  if (env.XDG_RUNTIME_DIR) roots.add(path.join(env.XDG_RUNTIME_DIR, `tmux-${uid}`));
-  return [...roots];
+function topologyKindOf(id: string): string {
+  return id.split("_")[1]!;
 }
-// The default-root override is solely a test seam; production calls retain /tmp
-// in addition to configured/runtime roots, never in place of them.
-export async function discoverSockets(
-  env: NodeJS.ProcessEnv = process.env,
-  defaultTmpDir = "/tmp",
-): Promise<string[]> {
-  const sockets = new Set<string>(JSON.parse(env.PASEO_TMUX_SOCKETS ?? "[]"));
-  if (env.TMUX) sockets.add(env.TMUX.split(",")[0]!);
-  const roots = tmuxSocketRoots(env, process.getuid!(), defaultTmpDir);
-  for (const root of roots)
-    for (const name of await fs.readdir(root).catch(() => [] as string[])) {
-      const socket = path.join(root, name);
-      if ((await fs.stat(socket).catch(() => null))?.isSocket()) sockets.add(socket);
-    }
-  return [
-    ...new Set(
-      await Promise.all([...sockets].map((s) => fs.realpath(s).catch(() => path.resolve(s)))),
-    ),
-  ].sort();
+function paneKey(snapshot: Pick<Snapshot, "backend" | "socket" | "serverId">, pane: TopologyPane) {
+  const { backend, socket, serverId } = snapshot;
+  return topologyPaneId({ backend, socket, serverId, sessions: [], panes: [] }, pane);
+}
+function snapshotId(
+  snapshot: Pick<Snapshot, "backend" | "socket" | "serverId">,
+  kind: string,
+  ...ids: string[]
+): string {
+  return terminalTopologyId(kind, snapshot.backend, snapshot.socket, snapshot.serverId, ...ids);
 }
 export interface PiProcessIdentity {
   startToken: string;
@@ -251,54 +260,95 @@ export async function classifyBackgroundJobPane(
     !!owner && owner.startToken.endsWith(`:${token[1]}`) && !["Z", "X", "x"].includes(owner.state)
   );
 }
-/** Whether the tmux server with this identity (pid:start:inode) has verifiably exited. */
-async function serverConfirmedGone(serverId: string): Promise<boolean> {
-  const [pid, start] = serverId.split(":");
-  if (!pid || !/^\d+$/.test(pid) || !/^\d+$/.test(start ?? "")) return false;
-  const owner = await readPiProcessIdentity(pid);
-  const alive = owner && !["Z", "X", "x"].includes(owner.state);
-  return !(alive && owner.startToken.endsWith(`:${start}`));
+function backgroundJobName(pane: TopologyPane, record: ManagedPane | undefined): string {
+  if (record?.jobName) return record.jobName;
+  const isJobId = (value: string) => /^job-[a-f0-9]{24}$/.test(value.trim());
+  const tagged = pane.tags["@pi_background_job_name"] ?? "";
+  if (tagged.trim() && !isJobId(tagged)) return tagged.trim();
+  if (pane.title.trim() && !isJobId(pane.title)) return pane.title.trim();
+  return "Background job";
 }
-function isMissingTmuxServerError(error: unknown, socket: string): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  const err = error as NodeJS.ErrnoException & { stderr?: string };
-  return (
-    (err.code === "ENOENT" && err.path === socket) ||
-    /no server running on |Connection refused|No such file or directory/.test(err.stderr ?? "")
-  );
+async function classifyPane(
+  snapshot: TopologySnapshot,
+  pane: TopologyPane,
+  record: ManagedPane | undefined,
+  readOwner: ReadPiOwner,
+): Promise<{ pane: Pane; staged: boolean }> {
+  const { tags } = pane;
+  const dead = pane.exited === true || (!!pane.hosted && pane.hosted.terminal.state !== "live");
+  const launchPane = {
+    startCommand: pane.command ?? "",
+    socket: snapshot.socket,
+    serverId: snapshot.serverId,
+    paneId: pane.id,
+    panePid: pane.processId,
+    dead,
+  };
+  const owner =
+    record && record.jobName === undefined
+      ? { agent: true, ...(record.agentId ? { agentId: record.agentId } : {}) }
+      : await classifyPaneOwner(
+          {
+            command: pane.currentCommand,
+            pid: tags["@paseo_pi_agent_pid"],
+            agentId: tags["@paseo_agent_id"],
+            startToken: tags["@paseo_pi_agent_start_token"],
+          },
+          readOwner,
+        );
+  const backgroundJob =
+    record?.jobName !== undefined ||
+    (await classifyBackgroundJobLaunch(launchPane, readOwner)) ||
+    (await classifyBackgroundJobPane(
+      {
+        jobId: tags["@pi_background_job_id"],
+        pid: pane.processId,
+        startToken: tags["@pi_background_job_start_token"],
+        dead,
+      },
+      readOwner,
+    ));
+  const launch = await classifyManagedLaunch(launchPane, readOwner);
+  return {
+    staged: launch === "foreground-staged",
+    pane: {
+      sessionId: pane.sessionId,
+      windowId: pane.containerId,
+      windowName: pane.containerName,
+      id: pane.id,
+      cwd: pane.cwd,
+      command: pane.currentCommand,
+      infrastructure:
+        tags["@pi_infrastructure"] === "1" ||
+        tags["@paseo_infrastructure"] === "1" ||
+        launch === "foreground-staged",
+      dead,
+      observation: pane,
+      ...owner,
+      backgroundJob,
+      managedLaunch: record?.managed === true || launch === "background",
+      ...(backgroundJob ? { backgroundJobName: backgroundJobName(pane, record) } : {}),
+    },
+  };
 }
+const snapshotTags = [
+  "@pi_infrastructure",
+  "@paseo_infrastructure",
+  "@paseo_pi_agent_pid",
+  "@paseo_agent_id",
+  "@paseo_pi_agent_start_token",
+  "@pi_background_job_id",
+  "@pi_background_job_name",
+  "@pi_background_job_start_token",
+];
 export async function readSnapshot(
   socket: string,
-  backend: Pick<
-    TerminalBackend,
-    "serverProcess" | "listRootContainers" | "listTopologyPanes"
-  > = topologyBackend(),
+  backend: TerminalTopologyBackend = new TmuxTopologyBackend(),
   readOwner: ReadPiOwner = readPiProcessIdentity,
 ): Promise<Snapshot> {
-  socket = await fs.realpath(socket);
-  const pid = await backend.serverProcess(socket);
-  if (!/^\d+$/.test(pid)) throw new Error("Invalid tmux server pid");
-  const start = await fs
-    .readFile(`/proc/${pid}/stat`, "utf8")
-    .then((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19])
-    .catch(async () =>
-      (await exec("ps", ["-p", pid, "-o", "lstart="], { encoding: "utf8" })).stdout.trim(),
-    );
-  if (!start) throw new Error("Unable to identify tmux server incarnation");
-  const inode = (await fs.stat(socket)).ino;
-  const serverId = `${pid}:${start}:${inode}`;
-  const sessions = (
-    await backend.listRootContainers(socket, ["@pi_infrastructure", "@paseo_infrastructure"])
-  ).map((root) => {
-    if (!/^\$\d+$/.test(root.rootId)) throw new Error("Invalid tmux session snapshot");
-    return {
-      id: root.rootId,
-      name: root.name,
-      cwd: root.cwd,
-      infrastructure:
-        root.tags["@pi_infrastructure"] === "1" || root.tags["@paseo_infrastructure"] === "1",
-    };
-  });
+  const observed = await backend.snapshot(socket, { tags: snapshotTags });
+  const { serverId } = observed;
+  socket = observed.socket;
   const ownerReads = new Map<string, Promise<PiProcessIdentity | undefined>>();
   const cachedOwner: ReadPiOwner = (ownerPid) => {
     let value = ownerReads.get(ownerPid);
@@ -308,105 +358,34 @@ export async function readSnapshot(
     }
     return value;
   };
+  const { classes, detached } = await readManagedPanes(observed, cachedOwner);
+  const sessions = observed.sessions.map((root) => ({
+    id: root.id,
+    name: root.name,
+    cwd: root.cwd,
+    infrastructure:
+      root.tags["@pi_infrastructure"] === "1" || root.tags["@paseo_infrastructure"] === "1",
+  }));
   const stagedSessions = new Set<string>();
   const panes = await Promise.all(
-    (
-      await backend.listTopologyPanes(socket, [
-        "@pi_infrastructure",
-        "@paseo_infrastructure",
-        "@paseo_pi_agent_pid",
-        "@paseo_agent_id",
-        "@paseo_pi_agent_start_token",
-        "@pi_background_job_id",
-        "@pi_background_job_name",
-        "@pi_background_job_start_token",
-      ])
-    ).map(async (pane) => {
-      const f = [
-        pane.rootId,
-        pane.containerId,
-        pane.containerName,
-        pane.paneId,
-        pane.cwd,
-        pane.currentCommand,
-        pane.tags["@pi_infrastructure"],
-        pane.tags["@paseo_infrastructure"],
-        pane.tags["@paseo_pi_agent_pid"],
-        pane.tags["@paseo_agent_id"],
-        pane.tags["@paseo_pi_agent_start_token"],
-        pane.tags["@pi_background_job_id"],
-        pane.tags["@pi_background_job_name"],
-        pane.title,
-        pane.processId,
-        pane.tags["@pi_background_job_start_token"],
-        pane.exited === true ? "1" : "0",
-        pane.command ?? "",
-      ];
-      if (!/^@\d+$/.test(f[1]!) || !/^%\d+$/.test(f[3]!))
-        throw new Error("Invalid tmux pane snapshot");
-      const owner = await classifyPaneOwner(
-        { command: f[5]!, pid: f[8], agentId: f[9], startToken: f[10] },
+    observed.panes.map(async (pane) => {
+      const classified = await classifyPane(
+        observed,
+        pane,
+        classes.get(topologyPaneId(observed, pane)),
         cachedOwner,
       );
-      const backgroundJob =
-        (await classifyBackgroundJobLaunch(
-          {
-            startCommand: f[17]!,
-            socket,
-            serverId,
-            paneId: f[3]!,
-            panePid: f[14]!,
-            dead: f[16] === "1",
-          },
-          cachedOwner,
-        )) ||
-        (await classifyBackgroundJobPane(
-          { jobId: f[11], pid: f[14], startToken: f[15], dead: f[16] === "1" },
-          cachedOwner,
-        ));
-      const launch = await classifyManagedLaunch(
-        {
-          startCommand: f[17]!,
-          socket,
-          serverId,
-          paneId: f[3]!,
-          panePid: f[14]!,
-          dead: f[16] === "1",
-        },
-        cachedOwner,
-      );
-      if (launch === "foreground-staged") stagedSessions.add(f[0]!);
-      const isJobId = (value: string | undefined) => /^job-[a-f0-9]{24}$/.test(value?.trim() ?? "");
-      let jobName = "Background job";
-      if (f[12]?.trim() && !isJobId(f[12])) jobName = f[12].trim();
-      else if (f[13]?.trim() && !isJobId(f[13])) jobName = f[13].trim();
-      return Object.assign(
-        {
-          sessionId: f[0]!,
-          windowId: f[1]!,
-          windowName: f[2]!,
-          id: f[3]!,
-          cwd: f[4]!,
-          command: f[5]!,
-          infrastructure: f[6] === `1` || f[7] === `1` || launch === "foreground-staged",
-          dead: f[16] === "1",
-        },
-        owner,
-        { backgroundJob, managedLaunch: launch === "background" },
-        backgroundJob ? { backgroundJobName: jobName } : {},
-      );
+      if (classified.staged) stagedSessions.add(pane.sessionId);
+      return { ...classified.pane, ...(detached.has(pane) ? { detached: true } : {}) };
     }),
   );
-  // Reject restart races rather than publishing mixed-incarnation identities.
-  if (pid !== (await backend.serverProcess(socket)))
-    throw new Error("tmux restarted during snapshot");
   // A staged session can be observed before its post-create infrastructure option.
   for (const session of sessions) {
     const members = panes.filter((pane) => pane.sessionId === session.id);
     if (stagedSessions.has(session.id) && members.every((pane) => pane.infrastructure))
       session.infrastructure = true;
   }
-  return { socket, serverId, sessions, panes };
+  return { backend: observed.backend, socket, serverId, sessions, panes };
 }
 async function isLiveLaunchOwner(
   pid: string,
@@ -556,9 +535,10 @@ type ProjectedWindow = ReturnType<typeof projectSnapshot>["windows"][number];
 
 export function projectSnapshot(snapshot: Snapshot) {
   const { socket, serverId } = snapshot;
+  // The lowest root ID owns a container linked into several roots.
   const sessions = snapshot.sessions
     .filter((s) => !s.infrastructure)
-    .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    .sort((a, b) => a.id.localeCompare(b.id, "en", { numeric: true }));
   const owners = new Map<string, string>();
   for (const session of sessions)
     for (const pane of snapshot.panes)
@@ -574,8 +554,8 @@ export function projectSnapshot(snapshot: Snapshot) {
         tmuxServerId: serverId,
         tmuxSessionId: pane.sessionId,
         tmuxWindowId: pane.windowId,
-        projectId: topologyId("prj", socket, serverId, pane.sessionId),
-        workspaceId: topologyId("wks", socket, serverId, pane.windowId),
+        projectId: snapshotId(snapshot, "prj", pane.sessionId),
+        workspaceId: snapshotId(snapshot, "wks", pane.windowId),
         name: pane.windowName,
         cwd: pane.cwd,
         panes: [],
@@ -618,7 +598,7 @@ function validPendingTrustEntry(
     typeof title !== "string" ||
     (workspaceId !== undefined &&
       (typeof workspaceId !== "string" ||
-        !/^wks_tmux_[a-f0-9]{24}$/.test(workspaceId) ||
+        !new RegExp(`^wks_(${topologyKinds.join("|")})_[a-f0-9]{24}$`).test(workspaceId) ||
         workspaceIds.has(workspaceId))) ||
     (published !== undefined && (typeof published !== "boolean" || !workspaceId)) ||
     !validPendingTrustSource(source)
@@ -636,9 +616,10 @@ export function getTmuxTopology(): TmuxTopology | undefined {
 export class TmuxTopology {
   readonly placements = new Map<string, Placement>();
   private projects = new Map<string, { socket: string; serverId: string; sessionId: string }>();
+  // `pane` is absent for a detached hosted terminal; `agentId` marks a Pi owner's terminal.
   private paneTerminals = new Map<
     string,
-    { socket: string; pane: string; terminalId: string; workspaceId: string }
+    { socket: string; pane?: string; terminalId: string; workspaceId: string; agentId?: string }
   >();
   private paneAgents = new Map<string, AgentPane>();
   // Successful successor retirements are close receipts, not live pane ownership.
@@ -646,12 +627,51 @@ export class TmuxTopology {
   private queue: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setInterval>;
   private originalCreate: TerminalManager["createTerminal"];
-  private backend: TerminalBackend;
-  private hcPanes = new Map<string, ManagedHcPane>();
-  private hcExecutable?: string;
+  private readonly backends: TerminalTopologyBackend[];
+  private readonly servers = new Map<string, TerminalTopologyBackend>();
   constructor(private options: Options) {
     this.originalCreate = options.terminalManager.createTerminal.bind(options.terminalManager);
-    this.backend = options.backend ?? topologyBackend();
+    this.backends = options.backends ?? [new TmuxTopologyBackend()];
+  }
+  // Topology workspace IDs name their backend, so known placements identify a server's backend.
+  private backendFor(socket: string): TerminalTopologyBackend {
+    let backend = this.servers.get(socket);
+    if (!backend) {
+      const workspaceId =
+        [...this.placements.values()].find((p) => p.tmuxSocket === socket)?.workspaceId ??
+        [...this.paneAgents.values()].find((p) => p.socket === socket)?.workspaceId;
+      backend = this.backends.find(
+        (candidate) => workspaceId && topologyKindOf(workspaceId) === candidate.backend,
+      );
+      if (!backend) throw new Error("Unknown terminal server; refresh projects");
+      this.servers.set(socket, backend);
+    }
+    return backend;
+  }
+  ownsId(id: string | null | undefined, kind: "prj" | "wks" = "wks"): id is string {
+    return isTopologyId(id, kind);
+  }
+  // The `sockets` option replaces discovery with servers of the first backend.
+  private async discoverSockets(): Promise<string[]> {
+    const { sockets } = this.options;
+    const found = sockets
+      ? [[this.backends[0]!, await sockets()] as const]
+      : await Promise.all(
+          this.backends.map(async (backend) => [backend, await backend.discoverServers()] as const),
+        );
+    for (const [backend, servers] of found)
+      for (const socket of servers) this.servers.set(socket, backend);
+    return found.flatMap(([, servers]) => servers);
+  }
+  private async snapshot(socket: string): Promise<Snapshot> {
+    if (this.options.snapshot) return this.options.snapshot(socket);
+    return readSnapshot(socket, this.backendFor(socket));
+  }
+  // A detached or moved viewer leaves its Pi running. Its owner keeps the agent.
+  private async liveRuntime(agentId: string) {
+    return (await readLiveRuntimes(readPiProcessIdentity)).find(
+      (record) => record.agentId === agentId,
+    );
   }
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.queue.then(fn);
@@ -676,17 +696,12 @@ export class TmuxTopology {
       for (const [id, record] of saved.terminals ?? []) this.paneTerminals.set(id, record);
       for (const [id, record] of saved.agents ?? []) this.paneAgents.set(id, record);
       for (const [id, record] of saved.retiredAgents ?? []) this.retiredAgents.set(id, record);
-      for (const [id, record] of saved.hcPanes ?? []) this.hcPanes.set(id, record);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     await this.reconcile();
     this.options.terminalManager.createTerminal = (input) => {
       if (this.placements.has(input.workspaceId)) return this.createTerminal(input);
-      if (this.isHcWorkspace(input.workspaceId))
-        return Promise.reject(
-          new Error("Managed hc workspaces support existing terminal attachment only"),
-        );
       return this.originalCreate(input);
     };
     this.timer = setInterval(() => {
@@ -704,7 +719,7 @@ export class TmuxTopology {
     return this.serial(async () => {
       const sockets = new Set([
         ...(await this.readPendingTrust()).map((entry) => entry.socket),
-        ...(await (this.options.sockets ?? discoverSockets)()),
+        ...(await this.discoverSockets()),
         ...[...this.projects.values()].map((p) => p.socket),
         ...[...this.paneAgents.values()].map((p) => p.socket),
       ]);
@@ -712,17 +727,24 @@ export class TmuxTopology {
         // Generic timeout/permission failures are not proof of death. Only an absent
         // socket or tmux's explicit connection-refused/no-server reply retires it.
         let snapshot: Snapshot;
+        let backend: TerminalTopologyBackend;
         try {
-          snapshot = await (this.options.snapshot ?? readSnapshot)(socket);
+          backend = this.backendFor(socket);
         } catch (err) {
-          const error = err as NodeJS.ErrnoException & { stderr?: string };
-          if (
-            (error.code === "ENOENT" && error.path === socket) ||
-            /no server running on |Connection refused|No such file or directory/.test(
-              error.stderr ?? "",
-            )
-          ) {
-            snapshot = { socket, serverId: "absent", sessions: [], panes: [] };
+          this.options.logger.warn({ err, socket }, "terminal server backend unknown");
+          continue;
+        }
+        try {
+          snapshot = await this.snapshot(socket);
+        } catch (err) {
+          if (backend.isMissingServerError(err, socket)) {
+            snapshot = {
+              backend: backend.backend,
+              socket,
+              serverId: "absent",
+              sessions: [],
+              panes: [],
+            };
           } else {
             this.options.logger.warn({ err, socket }, "tmux socket import failed");
             continue;
@@ -734,14 +756,6 @@ export class TmuxTopology {
         } catch (err) {
           this.options.logger.warn({ err, socket }, "tmux projection update failed");
         }
-      }
-      try {
-        await this.reconcileHc();
-      } catch (err) {
-        this.options.logger.warn(
-          { err },
-          "Managed hc projection failed; retaining previous bindings",
-        );
       }
       await this.persist();
     });
@@ -803,8 +817,7 @@ export class TmuxTopology {
           (entry) =>
             entry.socket === snapshot.socket &&
             (entry.token === pane.windowName ||
-              entry.workspaceId ===
-                topologyId("wks", snapshot.socket, snapshot.serverId, pane.windowId)),
+              entry.workspaceId === snapshotId(snapshot, "wks", pane.windowId)),
         )
       )
         throw new Error("Orphaned tmux trust marker; projection blocked");
@@ -821,7 +834,7 @@ export class TmuxTopology {
       );
       if (matches.size !== 1)
         throw new Error("Unresolved pending tmux trust allocation; projection blocked");
-      entry.workspaceId = topologyId("wks", snapshot.socket, snapshot.serverId, [...matches][0]!);
+      entry.workspaceId = snapshotId(snapshot, "wks", [...matches][0]!);
       await this.writePendingTrust(pending);
     }
     return pending;
@@ -836,7 +849,7 @@ export class TmuxTopology {
       )
         return projectId;
     }
-    return topologyId("prj", snapshot.socket, snapshot.serverId, sessionId);
+    return snapshotId(snapshot, "prj", sessionId);
   }
 
   private async projectSessions(
@@ -852,7 +865,7 @@ export class TmuxTopology {
         serverId: snapshot.serverId,
         sessionId: session.id,
       });
-      if (!projectId.startsWith("prj_tmux_")) continue;
+      if (!this.ownsId(projectId, "prj")) continue;
       const old = await projectRegistry.get(projectId);
       if (!old || old.displayName !== session.name || old.archivedAt)
         await projectRegistry.upsert({
@@ -947,7 +960,7 @@ export class TmuxTopology {
     if (trust && !trust.published) {
       if (!(await workspaceRegistry.get(window.workspaceId)))
         throw new Error("Pending tmux trust was not published");
-      await this.backend.setTitle(
+      await this.backendFor(snapshot.socket).setTitle(
         snapshot.socket,
         { kind: "container", id: window.tmuxWindowId },
         trust.title,
@@ -976,33 +989,21 @@ export class TmuxTopology {
       workspaceId: window.workspaceId,
     };
     for (const pane of panes) {
-      const key = topologyId("trm", snapshot.socket, snapshot.serverId, pane.id);
+      const key = paneKey(snapshot, pane.observation);
       seen.add(key);
       const existing = this.paneTerminals.get(key);
-      if (pane.agent) {
-        if (terminalManager.getTerminal(key)) terminalManager.killTerminal(key);
-        this.paneTerminals.delete(key);
-        if (pane.agentId) {
-          await this.options.associateAgent?.(pane.agentId, window.workspaceId);
-          const agentKey = topologyId(
-            "agt",
-            snapshot.socket,
-            snapshot.serverId,
-            pane.id,
-            pane.agentId,
-          );
-          this.retiredAgents.delete(pane.agentId);
-          this.paneAgents.set(agentKey, {
-            socket: snapshot.socket,
-            serverId: snapshot.serverId,
-            pane: pane.id,
-            agentId: pane.agentId,
-            workspaceId: window.workspaceId,
-          });
-        }
-        continue;
-      }
-      if (pane.dead) {
+      if (pane.agent && pane.agentId) {
+        await this.options.associateAgent?.(pane.agentId, window.workspaceId);
+        const agentKey = snapshotId(snapshot, "agt", pane.id, pane.agentId);
+        this.retiredAgents.delete(pane.agentId);
+        this.paneAgents.set(agentKey, {
+          socket: snapshot.socket,
+          serverId: snapshot.serverId,
+          pane: pane.id,
+          agentId: pane.agentId,
+          workspaceId: window.workspaceId,
+        });
+      } else if (!pane.agent && pane.dead) {
         // Each pane bridge is its own tmux control client. Dead panes pile up
         // as workers finish, so bridging them can overload the tmux server.
         if (terminalManager.getTerminal(key)) terminalManager.killTerminal(key);
@@ -1018,12 +1019,13 @@ export class TmuxTopology {
         : pane.id;
       if (existing && pane.backgroundJob) terminalManager.setTerminalTitle?.(key, displayName);
       if (!terminalManager.getTerminal(key))
-        await this.attachPane(placement, pane.id, key, cwd, displayName);
+        await this.attachPane(placement, pane.observation, key, cwd, displayName);
       this.paneTerminals.set(key, {
         socket: snapshot.socket,
-        pane: pane.id,
+        ...(pane.detached ? {} : { pane: pane.id }),
         terminalId: key,
         workspaceId: window.workspaceId,
+        ...(pane.agent ? { agentId: pane.agentId ?? "" } : {}),
       });
     }
   }
@@ -1079,11 +1081,11 @@ export class TmuxTopology {
 
   // A missing-pane archive is still guarded by the launch claim and a fresh ownership check.
   private async archiveMissingPaneAgent(record: AgentPane, snapshot: Snapshot): Promise<boolean> {
-    if (!this.options.archiveAgent) return false;
+    if (!this.options.archiveAgent || (await this.liveRuntime(record.agentId))) return false;
     const release = await claimAgentArchive(record.agentId, this.options.launchDirectory);
     if (!release) return false;
     try {
-      const fresh = await (this.options.snapshot ?? readSnapshot)(snapshot.socket);
+      const fresh = await this.snapshot(snapshot.socket);
       if (
         fresh.serverId !== record.serverId ||
         fresh.panes.some(
@@ -1123,16 +1125,14 @@ export class TmuxTopology {
     );
     for (const [id, project] of this.projects) {
       if (project.socket !== snapshot.socket || projectIds.has(id)) continue;
-      if (id.startsWith("prj_tmux_")) await projectRegistry.archive(id, now);
+      if (this.ownsId(id, "prj")) await projectRegistry.archive(id, now);
       this.projects.delete(id);
     }
   }
 
   private async prunePendingTrust(snapshot: Snapshot, pending: PendingTrust[]): Promise<void> {
     const rawIds = new Set(
-      snapshot.panes.map((pane) =>
-        topologyId("wks", snapshot.socket, snapshot.serverId, pane.windowId),
-      ),
+      snapshot.panes.map((pane) => snapshotId(snapshot, "wks", pane.windowId)),
     );
     const retained = pending.filter(
       (entry) =>
@@ -1145,6 +1145,9 @@ export class TmuxTopology {
     snapshot: Snapshot,
     created?: { windowId: string; untrustedSource?: PersistedWorkspaceRecord["untrustedSource"] },
   ) {
+    const backend = this.backends.find((candidate) => candidate.backend === snapshot.backend);
+    if (!backend) throw new Error("Unknown terminal backend");
+    this.servers.set(snapshot.socket, backend);
     const pending = await this.validateAndBindPendingTrust(snapshot);
     const { sessions, windows: projectedWindows } = projectSnapshot(snapshot);
     for (const window of projectedWindows)
@@ -1177,7 +1180,7 @@ export class TmuxTopology {
           p.agentId === record.agentId ||
           p.infrastructure ||
           !snapshot.sessions.some((s) => s.id === p.sessionId && !s.infrastructure) ||
-          topologyId("wks", snapshot.socket, snapshot.serverId, p.windowId) !== record.workspaceId,
+          snapshotId(snapshot, "wks", p.windowId) !== record.workspaceId,
       )
     )
       return;
@@ -1202,17 +1205,17 @@ export class TmuxTopology {
       // Also inspect other known/discovered servers: the old owner may have
       // moved. Inspection failures are uncertainty, never absence evidence.
       const sockets = new Set([
-        ...(await (this.options.sockets ?? discoverSockets)()),
+        ...(await this.discoverSockets()),
         ...[...this.projects.values()].map((p) => p.socket),
         ...[...this.paneAgents.values()].map((p) => p.socket),
       ]);
       sockets.delete(record.socket);
       for (const socket of sockets) {
-        const other = await (this.options.snapshot ?? readSnapshot)(socket);
+        const other = await this.snapshot(socket);
         if (other.socket !== socket || other.panes.some((p) => p.agentId === record.agentId))
           return false;
       }
-      const fresh = await (this.options.snapshot ?? readSnapshot)(record.socket);
+      const fresh = await this.snapshot(record.socket);
       if (this.successor(record, fresh) !== successor) return false;
       // A fulfilled legacy/NOOP callback is not authoritative archive proof.
       // Missing-pane cleanup retains its legacy callback contract; successor
@@ -1228,15 +1231,12 @@ export class TmuxTopology {
       await release();
     }
   }
-  private attachPane(p: Placement, pane: string, id: string, cwd: string, name: string) {
-    return this.originalCreate({
-      id,
-      cwd,
-      workspaceId: p.workspaceId,
-      name,
-      command: this.options.proxy ?? process.env.PASEO_TMUX_PANE_PROXY ?? "paseo-tmux-pane",
-      args: ["--socket", p.tmuxSocket, "--pane", pane, "--title", name],
+  private attachPane(p: Placement, pane: TopologyPane, id: string, cwd: string, name: string) {
+    const attachment = this.backendFor(p.tmuxSocket).attach(p.tmuxSocket, pane, {
+      title: name,
+      proxy: this.options.proxy,
     });
+    return this.originalCreate({ id, cwd, workspaceId: p.workspaceId, name, ...attachment });
   }
   private async allocateWorkspaceWindow(
     project: { socket: string; serverId: string; sessionId: string } | undefined,
@@ -1248,16 +1248,20 @@ export class TmuxTopology {
     windowId: string;
   }> {
     if (project) {
-      const pane = await this.backend.createContainer(project.socket, project.sessionId, {
-        cwd,
-        name: windowTitle,
-        observeProcess: false,
-        observePlacement: true,
-      });
+      const pane = await this.backendFor(project.socket).createContainer(
+        project.socket,
+        project.sessionId,
+        {
+          cwd,
+          name: windowTitle,
+          observeProcess: false,
+          observePlacement: true,
+        },
+      );
       return { project, windowId: pane.containerId! };
     }
     await fs.mkdir(path.dirname(socket), { recursive: true, mode: 0o700 });
-    const pane = await this.backend.createContainer(socket, undefined, {
+    const pane = await this.backendFor(socket).createContainer(socket, undefined, {
       newRoot: true,
       cwd,
       name: windowTitle,
@@ -1265,7 +1269,7 @@ export class TmuxTopology {
       observePlacement: true,
     });
     const { rootId: sessionId, containerId: windowId } = pane;
-    const snapshot = await (this.options.snapshot ?? readSnapshot)(socket);
+    const snapshot = await this.snapshot(socket);
     project = { socket: snapshot.socket, serverId: snapshot.serverId, sessionId: sessionId! };
     return { project, windowId: windowId! };
   }
@@ -1286,7 +1290,7 @@ export class TmuxTopology {
       await this.requireRegisteredProject(projectId);
       return { placement };
     }
-    if (projectId.startsWith("prj_tmux_"))
+    if (this.ownsId(projectId, "prj"))
       throw new Error("Unknown tmux session project; refresh projects");
     await this.requireRegisteredProject(projectId);
     return { bindProjectId: projectId };
@@ -1299,17 +1303,21 @@ export class TmuxTopology {
     untrustedSource?: PersistedWorkspaceRecord["untrustedSource"],
   ) {
     return this.serial(async () => {
-      if (projectId?.startsWith("prj_herdr_"))
-        throw new Error("Managed Herdr projects do not support workspace allocation");
       const { placement: initialPlacement, bindProjectId } =
         await this.resolveProjectBinding(projectId);
       let p = initialPlacement;
       let id: string;
+      // New roots go to the backend hosting the daemon, else the first configured one.
+      const backend = p
+        ? this.backendFor(p.socket)
+        : (this.backends.find((candidate) => candidate.hostPane(process.env)) ?? this.backends[0]!);
       const socket =
         p?.socket ??
-        process.env.PASEO_TMUX_DEFAULT_SOCKET ??
-        (await (this.options.sockets ?? discoverSockets)())[0] ??
-        path.join(process.env.TMUX_TMPDIR ?? "/tmp", `tmux-${process.getuid!()}`, "default");
+        backend.defaultServer(
+          process.env,
+          await (this.options.sockets?.() ?? backend.discoverServers()),
+        );
+      this.servers.set(socket, backend);
       if (p) await this.verify(p.socket, p.serverId);
       await fs.mkdir(path.dirname(socket), { recursive: true, mode: 0o700 });
       const canonicalSocket = await fs
@@ -1335,20 +1343,20 @@ export class TmuxTopology {
       if (bindProjectId) this.projects.set(bindProjectId, p);
       id = allocated.windowId;
       // Keep the initial shell: it is a real user pane, not an idle placeholder/log viewer.
-      await this.applySnapshot(await (this.options.snapshot ?? readSnapshot)(p.socket), {
+      await this.applySnapshot(await this.snapshot(p.socket), {
         windowId: id,
         untrustedSource,
       });
       await this.persist();
       const workspace = await this.options.workspaceRegistry.get(
-        topologyId("wks", p.socket, p.serverId, id),
+        snapshotId({ backend: backend.backend, socket: p.socket, serverId: p.serverId }, "wks", id),
       );
       if (!workspace) throw new Error("Created tmux window was not projected");
       return workspace;
     });
   }
   private async verify(socket: string, serverId: string) {
-    const snapshot = await (this.options.snapshot ?? readSnapshot)(socket);
+    const snapshot = await this.snapshot(socket);
     if (snapshot.serverId !== serverId)
       throw new Error("Stale tmux server placement; refresh projects");
     return snapshot;
@@ -1363,7 +1371,7 @@ export class TmuxTopology {
     } catch (error) {
       // Only verified death of the old server permits an empty snapshot. A
       // socket error alone must not retire unrelated live panes.
-      if (!(await serverConfirmedGone(before.serverId))) throw error;
+      if (!(await this.backendFor(before.socket).serverConfirmedGone(before.serverId))) throw error;
       after = { ...before, sessions: [], panes: [] };
     }
     await this.applySnapshot(after);
@@ -1375,7 +1383,7 @@ export class TmuxTopology {
   archiveUnmappedAgent(agentId: string, workspaceId?: string): Promise<boolean> {
     return this.serial(async () => {
       if (
-        !workspaceId?.startsWith("wks_tmux_") ||
+        !this.ownsId(workspaceId) ||
         this.retiredAgents.has(agentId) ||
         [...this.paneAgents.values()].some((record) => record.agentId === agentId)
       )
@@ -1384,9 +1392,12 @@ export class TmuxTopology {
       if (placement) {
         let snapshot: Snapshot;
         try {
-          snapshot = await (this.options.snapshot ?? readSnapshot)(placement.tmuxSocket);
+          snapshot = await this.snapshot(placement.tmuxSocket);
         } catch (error) {
-          if (isMissingTmuxServerError(error, placement.tmuxSocket)) return false;
+          if (
+            this.backendFor(placement.tmuxSocket).isMissingServerError(error, placement.tmuxSocket)
+          )
+            return false;
           throw error;
         }
         if (snapshot.panes.some((pane) => pane.agentId === agentId)) return false;
@@ -1416,16 +1427,19 @@ export class TmuxTopology {
       if (!record || (workspaceId && workspaceId !== record.workspaceId)) return false;
       let snapshot: Snapshot;
       try {
-        snapshot = await (this.options.snapshot ?? readSnapshot)(record.socket);
+        snapshot = await this.snapshot(record.socket);
       } catch (error) {
         if (
-          isMissingTmuxServerError(error, record.socket) &&
-          (await serverConfirmedGone(record.serverId))
+          this.backendFor(record.socket).isMissingServerError(error, record.socket) &&
+          (await this.backendFor(record.socket).serverConfirmedGone(record.serverId))
         )
           return false;
         throw error;
       }
-      if (snapshot.serverId !== record.serverId && !(await serverConfirmedGone(record.serverId))) {
+      if (
+        snapshot.serverId !== record.serverId &&
+        !(await this.backendFor(record.socket).serverConfirmedGone(record.serverId))
+      ) {
         throw new Error("Stale tmux server placement. Refresh projects.");
       }
       if (this.successor(record, snapshot) && !this.options.archiveAgent) {
@@ -1525,11 +1539,6 @@ export class TmuxTopology {
   // true means handled (pane closed OR proven ghost metadata retired). Callers
   // must not then cancel/archive recursively through a dead provider session.
   closeAgent(agentId: string, workspaceId?: string, historyOnly = false): Promise<boolean> {
-    if (
-      this.isHcWorkspace(workspaceId) ||
-      [...this.hcPanes.values()].some((pane) => pane.agentId === agentId)
-    )
-      return Promise.reject(new Error("Managed hc workers are stopped by their harness owner"));
     return this.serial(async () => {
       const candidates = [...this.paneAgents.values()].filter((p) => p.agentId === agentId);
       const receipt = this.retiredAgents.get(agentId);
@@ -1539,7 +1548,7 @@ export class TmuxTopology {
         // A history copy can retain a tmux workspace id without owning a pane.
         // Only that history-only record may fall through to archive; unknown
         // real tmux workspaces remain fail-closed and request a refresh.
-        if (workspaceId?.startsWith("wks_tmux_") && !historyOnly) {
+        if (this.ownsId(workspaceId) && !historyOnly) {
           throw new Error("Unknown tmux workspace; refresh before closing the Pi tab");
         }
         return false;
@@ -1566,9 +1575,9 @@ export class TmuxTopology {
   ): Promise<boolean> {
     let snapshot: Snapshot;
     try {
-      snapshot = await (this.options.snapshot ?? readSnapshot)(server.socket);
+      snapshot = await this.snapshot(server.socket);
     } catch (error) {
-      if (!isMissingTmuxServerError(error, server.socket)) throw error;
+      if (!this.backendFor(server.socket).isMissingServerError(error, server.socket)) throw error;
       return this.archiveAgentAfterServerExit(agentId, server, workspaceId, candidates, receipt);
     }
     if (snapshot.serverId !== server.serverId)
@@ -1590,7 +1599,7 @@ export class TmuxTopology {
     candidates: AgentPane[],
     receipt: AgentPane | undefined,
   ): Promise<boolean> {
-    if (!(await serverConfirmedGone(server.serverId)))
+    if (!(await this.backendFor(server.socket).serverConfirmedGone(server.serverId)))
       throw new Error("Stale tmux server placement. Refresh projects.");
     const targetWorkspaceId = workspaceId ?? candidates[0]?.workspaceId ?? receipt?.workspaceId;
     return this.archiveAgentFromExitedServer(agentId, server, targetWorkspaceId);
@@ -1604,11 +1613,18 @@ export class TmuxTopology {
     snapshot: Snapshot,
     socket: string,
   ): Promise<boolean> {
-    const panes = new Set(
-      snapshot.panes
-        .filter((pane) => pane.agent && pane.agentId === agentId)
-        .map((pane) => pane.id),
-    );
+    const owned = snapshot.panes.filter((pane) => pane.agent && pane.agentId === agentId);
+    const runtime = owned.length ? await this.liveRuntime(agentId) : undefined;
+    // The bridge's archive hook ends a registered Pi normally and closes its leftover pane.
+    if (
+      runtime &&
+      owned.every(
+        (pane) =>
+          presentationTerminalId(runtime.presentation) === paneKey(snapshot, pane.observation),
+      )
+    )
+      return false;
+    const panes = new Set(owned.filter((pane) => !pane.detached).map((pane) => pane.id));
     // Only an unactivated history snapshot with no recorded or live pane
     // owner may use ordinary archival. Never bypass stale-owner protection.
     if (
@@ -1620,16 +1636,12 @@ export class TmuxTopology {
     if (panes.size !== 1)
       throw new Error("Pi pane ownership changed or is unavailable; refresh before closing");
     await this.applySnapshot(snapshot);
-    await this.backend.closePane(socket, [...panes][0]!);
+    await this.backendFor(socket).closePane(socket, [...panes][0]!);
     await this.reconcileClosed(snapshot);
     return true;
   }
   closeWorkspace(workspaceId: string): Promise<boolean> {
-    if (this.isHcWorkspace(workspaceId))
-      return Promise.reject(
-        new Error("Managed hc workspaces cannot be closed by terminal topology"),
-      );
-    if (!workspaceId.startsWith("wks_tmux_")) return Promise.resolve(false);
+    if (!this.ownsId(workspaceId)) return Promise.resolve(false);
     return this.serial(async () => {
       const p = this.placements.get(workspaceId);
       if (!p) throw new Error("Unknown tmux workspace; refresh before closing");
@@ -1637,17 +1649,13 @@ export class TmuxTopology {
       if (!snapshot.panes.some((pane) => pane.windowId === p.tmuxWindowId))
         throw new Error("Tmux window no longer exists");
       await this.applySnapshot(snapshot);
-      await this.backend.closeContainer(p.tmuxSocket, p.tmuxWindowId);
+      await this.backendFor(p.tmuxSocket).closeContainer(p.tmuxSocket, p.tmuxWindowId);
       await this.reconcileClosed(snapshot);
       return true;
     });
   }
   closeProject(projectId: string): Promise<boolean> {
-    if (projectId.startsWith("prj_herdr_"))
-      return Promise.reject(
-        new Error("Managed Herdr projects cannot be closed by terminal topology"),
-      );
-    if (!projectId.startsWith("prj_tmux_")) return Promise.resolve(false);
+    if (!this.ownsId(projectId, "prj")) return Promise.resolve(false);
     return this.serial(async () => {
       const p = this.projects.get(projectId);
       if (!p) throw new Error("Unknown tmux project; refresh before closing");
@@ -1655,7 +1663,7 @@ export class TmuxTopology {
       if (!snapshot.sessions.some((session) => session.id === p.sessionId))
         throw new Error("Tmux session no longer exists");
       await this.applySnapshot(snapshot);
-      await this.backend.closeRootContainer(p.socket, p.sessionId);
+      await this.backendFor(p.socket).closeRootContainer(p.socket, p.sessionId);
       await this.reconcileClosed(snapshot);
       return true;
     });
@@ -1665,7 +1673,8 @@ export class TmuxTopology {
       const p = this.placements.get(input.workspaceId);
       if (!p) throw new Error("Unknown tmux workspace");
       await this.verify(p.tmuxSocket, p.tmuxServerId);
-      const { paneId: pane } = await this.backend.createPane(p.tmuxSocket, p.tmuxWindowId, {
+      const backend = this.backendFor(p.tmuxSocket);
+      const { paneId: pane } = await backend.createPane(p.tmuxSocket, p.tmuxWindowId, {
         cwd: input.cwd,
         env: input.env,
         detached: true,
@@ -1674,19 +1683,23 @@ export class TmuxTopology {
           ? { argv: [input.command, ...(input.args ?? [])] as [string, ...string[]] }
           : {}),
       });
-      await this.backend
-        .setLayout(p.tmuxSocket, p.tmuxWindowId, "tiled")
-        .catch((err) =>
-          this.options.logger.warn(
-            { err, windowId: p.tmuxWindowId },
-            "Could not tile new terminal pane",
-          ),
-        );
-      const id = topologyId("trm", p.tmuxSocket, p.tmuxServerId, pane);
+      if (backend.capabilities.layout === "tiled")
+        await backend
+          .setLayout(p.tmuxSocket, p.tmuxWindowId, "tiled")
+          .catch((err) =>
+            this.options.logger.warn(
+              { err, windowId: p.tmuxWindowId },
+              "Could not tile new terminal pane",
+            ),
+          );
+      const snapshot = await this.verify(p.tmuxSocket, p.tmuxServerId);
+      const observed = snapshot.panes.find((candidate) => candidate.id === pane);
+      if (!observed) throw new Error("Created terminal was not observed");
+      const id = paneKey(snapshot, observed.observation);
       try {
         const terminal = await this.attachPane(
           p,
-          pane,
+          observed.observation,
           id,
           (await this.options.workspaceRegistry.get(p.workspaceId))!.cwd,
           input.name ?? pane,
@@ -1700,7 +1713,7 @@ export class TmuxTopology {
         await this.persist();
         return terminal;
       } catch (error) {
-        await this.backend.closePane(p.tmuxSocket, pane).catch(() => {});
+        await backend.closePane(p.tmuxSocket, pane).catch(() => {});
         throw error;
       }
     });
@@ -1708,17 +1721,16 @@ export class TmuxTopology {
   // Only the explicit UI/CLI close request calls this. Reconciliation and daemon
   // shutdown call the unmodified terminalManager.killTerminal (proxy detach only).
   closeTerminal(terminalId: string): Promise<boolean> {
-    if (this.hcPanes.has(terminalId)) {
-      this.options.terminalManager.killTerminal(terminalId);
-      return Promise.resolve(true);
-    }
     return this.serial(async () => {
       const record = this.paneTerminals.get(terminalId);
       if (!record) return false;
+      if (record.agentId !== undefined)
+        throw new Error("A Pi terminal closes when its agent is archived");
       const placement = this.placements.get(record.workspaceId);
       if (!placement) throw new Error("Stale tmux terminal placement");
       await this.verify(record.socket, placement.tmuxServerId);
-      await this.backend.closePane(record.socket, record.pane);
+      if (record.pane) await this.backendFor(record.socket).closePane(record.socket, record.pane);
+      else this.options.terminalManager.killTerminal(terminalId);
       this.paneTerminals.delete(terminalId);
       await this.persist();
       return true;
@@ -1752,103 +1764,20 @@ export class TmuxTopology {
       await this.verify(p.tmuxSocket, p.tmuxServerId);
       await this.persist();
     }
+    const backend = this.backendFor(p.tmuxSocket);
     return {
-      PI_PASEO_TMUX_TARGET: JSON.stringify({ version: 1, ...p }),
-      PASEO_TMUX_SOCKET: p.tmuxSocket,
-      PASEO_TMUX_SERVER_ID: p.tmuxServerId,
-      PASEO_TMUX_SESSION_ID: p.tmuxSessionId,
-      PASEO_TMUX_WINDOW_ID: p.tmuxWindowId,
+      PI_PASEO_TMUX_TARGET: JSON.stringify({ version: 1, backend: backend.backend, ...p }),
+      ...backend.agentEnvironment(p.tmuxSocket, {
+        sessionId: p.tmuxSessionId,
+        containerId: p.tmuxWindowId,
+      }),
       PASEO_PROJECT_ID: p.projectId,
       PASEO_WORKSPACE_ID: p.workspaceId,
       PASEO_AGENT_ID: agentId,
     };
   }
   hasWorkspace(workspaceId: string): boolean {
-    return (
-      this.placements.has(workspaceId) ||
-      [...this.hcPanes.values()].some(
-        (pane) =>
-          pane.presentation.herdr && herdrWorkspaceId(pane.presentation.herdr) === workspaceId,
-      )
-    );
-  }
-  isHcWorkspace(workspaceId: string | null | undefined): boolean {
-    return workspaceId?.startsWith("wks_herdr_") === true;
-  }
-  private async reconcileHc() {
-    const panes = await (this.options.hcSnapshot?.() ??
-      readManagedHc(readPiProcessIdentity, this.hcPanes, (err) =>
-        this.options.logger.warn({ err }, "Herdr viewer refresh failed; retaining recorded group"),
-      ));
-    const next = new Map<string, ManagedHcPane>();
-    const now = new Date().toISOString();
-    for (const pane of panes) {
-      const id = await this.projectHcPane(pane, now);
-      if (id) next.set(id, pane);
-    }
-    for (const id of this.hcPanes.keys())
-      if (!next.has(id)) this.options.terminalManager.killTerminal(id);
-    this.hcPanes = next;
-  }
-  private async projectHcPane(pane: ManagedHcPane, now: string) {
-    const { projectRegistry, workspaceRegistry } = this.options;
-    const ref = pane.presentation.herdr;
-    if (!ref) return undefined;
-    const projectId = herdrProjectId(ref);
-    const workspaceId = herdrWorkspaceId(ref);
-    const id = hcTerminalId(pane.presentation);
-    const project = await projectRegistry.get(projectId);
-    if (!project || project.archivedAt)
-      await projectRegistry.upsert({
-        projectId,
-        rootPath: pane.cwd,
-        kind: "non_git",
-        displayName: ref.workspaceId,
-        projectKey: null,
-        customName: null,
-        customIconRevision: null,
-        createdAt: project?.createdAt ?? now,
-        updatedAt: now,
-        archivedAt: null,
-      });
-    const workspace = await workspaceRegistry.get(workspaceId);
-    if (!workspace || workspace.archivedAt || workspace.projectId !== projectId)
-      await workspaceRegistry.upsert(
-        createPersistedWorkspaceRecord({
-          ...workspace,
-          workspaceId,
-          projectId,
-          cwd: workspace?.cwd ?? pane.cwd,
-          kind: "directory",
-          displayName: ref.tabId,
-          title: workspace?.title ?? null,
-          background: true,
-          createdAt: workspace?.createdAt ?? now,
-          updatedAt: now,
-          archivedAt: null,
-        }),
-      );
-    await this.attachHcPane(pane, id, workspaceId);
-    return id;
-  }
-  private async attachHcPane(pane: ManagedHcPane, id: string, workspaceId: string) {
-    const { terminalManager } = this.options;
-    if (pane.agentId) await this.options.associateAgent?.(pane.agentId, workspaceId);
-    const old = this.hcPanes.get(id);
-    if (old?.presentation.herdr && herdrWorkspaceId(old.presentation.herdr) !== workspaceId)
-      terminalManager.killTerminal(id);
-    if (!terminalManager.getTerminal(id)) {
-      this.hcExecutable ??= this.options.hcExecutable ?? (await resolveHcExecutable());
-      await this.originalCreate({
-        id,
-        cwd: pane.cwd,
-        workspaceId,
-        name: pane.name,
-        command: this.hcExecutable,
-        args: ["attach", pane.presentation.address],
-        env: { HC_SOCKET: pane.presentation.socketPath },
-      });
-    }
+    return this.placements.has(workspaceId);
   }
   private async persist() {
     const file = path.join(this.options.paseoHome, "tmux-topology.json");
@@ -1861,7 +1790,6 @@ export class TmuxTopology {
         terminals: [...this.paneTerminals],
         agents: [...this.paneAgents],
         retiredAgents: [...this.retiredAgents],
-        hcPanes: [...this.hcPanes],
       }),
       { mode: 0o600 },
     );
@@ -1870,7 +1798,7 @@ export class TmuxTopology {
 }
 export async function startTmuxTopology(options: Options): Promise<TmuxTopology | undefined> {
   if (process.platform !== "linux" || process.env.PASEO_TMUX_TOPOLOGY !== "1") return undefined;
-  active = new TmuxTopology(options);
+  active = new TmuxTopology({ backends: await topologyBackends(), ...options });
   await active.start();
   return active;
 }
