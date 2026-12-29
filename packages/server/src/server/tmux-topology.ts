@@ -345,12 +345,6 @@ function validPendingTrustEntry(
   return true;
 }
 
-// A Pi pane closes only through its agent's archive. Until it registers, nothing closes it.
-function refuseUnregistered(pane: Pane): string {
-  if (!pane.agentId)
-    throw new Error("This Pi has not registered with Paseo yet; close it from Pi or retry");
-  return pane.agentId;
-}
 let active: TmuxTopology | undefined;
 export function getTmuxTopology(): TmuxTopology | undefined {
   return active;
@@ -1428,7 +1422,8 @@ export class TmuxTopology {
       const snapshot = await this.verify(found.socket, found.serverId);
       const panes = snapshot.panes.filter(found.contains);
       if (!panes.length) throw new Error(`The ${name} no longer exists`);
-      return new Set(panes.filter((pane) => pane.agent).map(refuseUnregistered));
+      // An unregistered Pi has no archive to route through; its pane closes with the rest.
+      return new Set(panes.flatMap((pane) => (pane.agentId ? [pane.agentId] : [])));
     });
     for (const agentId of owners) await this.options.archiveAgentOwner(agentId);
     if (owners.size) await this.ownersRetired(owners);
@@ -1437,7 +1432,7 @@ export class TmuxTopology {
       if (!found) return true;
       const snapshot = await this.verify(found.socket, found.serverId);
       const panes = snapshot.panes.filter(found.contains);
-      if (panes.some((pane) => pane.agent))
+      if (panes.some((pane) => pane.agentId))
         throw new Error(`A Pi in the ${name} is still running; nothing was closed`);
       if (panes.length) {
         await this.applySnapshot(snapshot);
@@ -1508,7 +1503,7 @@ export class TmuxTopology {
       if (!placement) throw new Error("Stale tmux terminal placement");
       const snapshot = await this.verify(record.socket, placement.tmuxServerId);
       const pane = snapshot.panes.find((row) => paneKey(snapshot, row.observation) === terminalId);
-      if (pane?.agent) return refuseUnregistered(pane);
+      if (pane?.agentId) return pane.agentId;
       await this.backendFor(record.socket).closePane(record.socket, record.pane);
       this.paneTerminals.delete(terminalId);
       await this.persist();
