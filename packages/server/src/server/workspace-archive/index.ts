@@ -9,6 +9,7 @@ import {
   admitWorkspaceAgentArchives,
   archiveWorkspaceContents,
   WorkspaceArchiveCanceledError,
+  UnadmittedWorkspaceAgentError,
   type ActiveWorkspaceRef,
   type ArchiveDependencies,
   type ArchiveScope,
@@ -806,7 +807,10 @@ async function archiveTargetRecords(
       for (const agentId of result.value.agents) {
         archivedAgents.add(agentId);
       }
-    } else if (result.reason instanceof WorkspaceArchiveCanceledError) {
+    } else if (
+      result.reason instanceof WorkspaceArchiveCanceledError ||
+      result.reason instanceof UnadmittedWorkspaceAgentError
+    ) {
       throw result.reason;
     } else {
       dependencies.sessionLogger?.warn(

@@ -93,6 +93,13 @@ export class WorkspaceArchiveCanceledError extends Error {
   }
 }
 
+export class UnadmittedWorkspaceAgentError extends Error {
+  constructor(agentId: string) {
+    super(`Agent ${agentId} was created during the workspace archive; archive the workspace again`);
+    this.name = "UnadmittedWorkspaceAgentError";
+  }
+}
+
 export async function requireActiveWorkspaceForArchive(
   dependencies: Pick<ArchiveDependencies, "listActiveWorkspaces">,
   workspaceId: string,
@@ -201,19 +208,19 @@ export async function admitWorkspaceAgentArchives(
 // Tears down everything OWNED by a single workspace record: its admitted agents,
 // its persisted-but-not-running agent snapshots, and its terminals. Scoped by
 // workspaceId so a sibling workspace sharing the same directory is untouched.
-// Agents missing from `admitted` are left alone. Returns the set of archived agent ids.
+// An agent missing from `admitted` makes it refuse before teardown. Returns the archived agent ids.
 export async function archiveWorkspaceContents(
   dependencies: ArchiveWorkspaceContentsDependencies,
   workspaceId: string,
   archivedAt: string,
   options: { actorAgentId?: string; admitted: ReadonlySet<string> },
 ): Promise<Set<string>> {
-  const { archivedAgents, agentIdsToArchive: listedIds } = await listWorkspaceAgents(
+  const { archivedAgents, agentIdsToArchive } = await listWorkspaceAgents(
     dependencies,
     workspaceId,
   );
-  const agentIdsToArchive = listedIds.filter((id) => options.admitted.has(id));
-  for (const id of listedIds) if (!options.admitted.has(id)) archivedAgents.delete(id);
+  const unadmitted = agentIdsToArchive.find((id) => !options.admitted.has(id));
+  if (unadmitted) throw new UnadmittedWorkspaceAgentError(unadmitted);
   const [agentResults, [terminalResult]] = await Promise.all([
     Promise.allSettled(
       agentIdsToArchive.map((agentId) =>

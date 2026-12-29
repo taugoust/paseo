@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -109,11 +109,19 @@ test("archive awaits vetoes before changing live or stored agents and publishes 
     (await nextHook()).end();
     const lateHook = await nextHook();
     expect(lateHook.req.url).toBe(`/${late.id}`);
-    lateHook.writeHead(409).end();
-    expect((await refused).error).toContain(refusal);
+    const later = await client.createAgent({
+      provider: "claude",
+      cwd: directory,
+      workspaceId: workspace.id,
+    });
+    lateHook.end();
+    expect((await refused).error).toContain(`Agent ${later.id} was created during`);
     await expectUnarchived();
-    expect((await client.fetchAgent(late.id))!.agent.archivedAt).toBeNull();
-    expect(daemon.daemon.agentManager.getAgent(late.id)).not.toBeNull();
+    for (const agent of [late, later]) {
+      expect((await client.fetchAgent(agent.id))!.agent.archivedAt).toBeNull();
+      expect(daemon.daemon.agentManager.getAgent(agent.id)).not.toBeNull();
+    }
+    await access(directory);
     const terminals = await client.listTerminals(directory, undefined, {
       workspaceId: workspace.id,
     });
@@ -133,7 +141,7 @@ test("archive awaits vetoes before changing live or stored agents and publishes 
             .map((entry) => JSON.parse(entry.message).data.agent.id)
             .sort();
         })
-        .toEqual([live.id, closed.id, late.id].sort());
+        .toEqual([live.id, closed.id, late.id, later.id].sort());
     }
   } finally {
     gate.closeAllConnections();
