@@ -531,15 +531,15 @@ try {
           );
       }
     });
-    assert.equal((await subscription.ready).error, null);
-    await within(replay, `terminal ${terminalId} did not finish replay`);
-    // Replay can finish before the interactive shell starts reading input.
-    await within(ready, `terminal ${terminalId} missing prompt ${readyPrompt}`);
-    output = "";
-    client.sendTerminalInput(terminalId, { type: "resize", rows: 31, cols: 97, intent: "claim" });
-    inputSent = true;
-    client.sendTerminalInput(terminalId, { type: "input", data: input });
     try {
+      assert.equal((await subscription.ready).error, null);
+      await within(replay, `terminal ${terminalId} did not finish replay`);
+      // Replay can finish before the interactive shell starts reading input.
+      await within(ready, `terminal ${terminalId} missing prompt ${readyPrompt}`);
+      output = "";
+      client.sendTerminalInput(terminalId, { type: "resize", rows: 31, cols: 97, intent: "claim" });
+      inputSent = true;
+      client.sendTerminalInput(terminalId, { type: "input", data: input });
       await within(complete, `attach output missing ${expected}`);
     } finally {
       await writeFile(join(root, `${terminalId}-attach.txt`), output);
