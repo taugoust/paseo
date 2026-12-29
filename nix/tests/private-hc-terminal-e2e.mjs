@@ -62,7 +62,6 @@ const env = {
   PS1: "PARITY_SHELL_READY> ",
   PASEO_TMUX_PANE_PROXY: tmuxProxy,
   PI_PASEO_BRIDGE_FORCE: "1",
-  PI_PASEO_BRIDGE_NO_TITLE: "1",
   PASEO_CLI: paseo,
   PI_REAL_BIN: pi,
   PASEO_TMUX_TOPOLOGY: "1",
@@ -105,6 +104,15 @@ await writeFile(
   join(env.PASEO_HOME, "config.json"),
   JSON.stringify({
     version: 1,
+    pluginsEnabled: true,
+    plugins: {
+      "pi-bridge": {
+        source: "directory",
+        path: join(bridge, "plugin"),
+        enabled: true,
+        required: true,
+      },
+    },
     daemon: { listen: env.PASEO_LISTEN, relay: { enabled: false } },
     agents: {
       providers: {
@@ -244,7 +252,7 @@ try {
       )
       .replace(
         "      const pauseBeforeOutcome =",
-        `      if (source.includes("PARITY_ROOT") && !process.env.PI_TUI_WORKER_MANIFEST && !results.some((r: any) => r.toolName === "subagent")) content = [{ type: "toolCall", id: "parity-worker", name: "subagent", arguments: { task: "RUN_LOCAL_JOB", model: "harness-test/mock:off", background: true, worktree: false, acceptance: ["Start the offline job"] } }];\n      const pauseBeforeOutcome =`,
+        `      if (source.includes("PARITY_ROOT") && !process.env.PI_TUI_WORKER_MANIFEST && !results.some((r: any) => r.toolName === "subagent")) content = [{ type: "toolCall", id: "parity-worker", name: "subagent", arguments: { task: "RUN_LOCAL_JOB", model: "harness-test/mock:off", background: true, displayName: "Parity worker", worktree: false, acceptance: ["Start the offline job"] } }];\n      const pauseBeforeOutcome =`,
       )
       .replace(
         'setTimeout(resolve, source.includes("WAIT_FOR_PARENT") ? 8000 : 1000)',
@@ -272,6 +280,7 @@ try {
       "subagent/tui-worker-test-provider.ts",
       "background-job/index.ts",
       "subagent/tui-worker-extension.ts",
+      "terminal/topology.ts",
     ].map((file) => join(root, "producer", file)),
   ]);
   const entry = async (name, imports, extra = "") => {
@@ -336,6 +345,51 @@ try {
     reconnect: { enabled: false },
   });
   await client.connect();
+  await client.fetchAgents({ filter: { includeBackground: true }, subscribe: {} });
+  async function waitAgent(session, title) {
+    let unsubscribe;
+    try {
+      return await within(
+        new Promise((resolve, reject) => {
+          const inspect = (agent) => {
+            if (agent.persistence?.nativeHandle === session && agent.title === title)
+              resolve(agent);
+          };
+          unsubscribe = client.subscribe((event) => {
+            if (event.type === "agent_update" && event.payload.kind === "upsert")
+              inspect(event.payload.agent);
+          });
+          imported().then((agents) => agents.forEach(inspect), reject);
+        }),
+        `No imported ${title} chat for ${session}`,
+      );
+    } finally {
+      unsubscribe?.();
+    }
+  }
+  async function waitTerminals(matches) {
+    const subscription = client.observeTerminals({});
+    let unsubscribe;
+    try {
+      return await within(
+        new Promise((resolve, reject) => {
+          const inspect = (payload) => {
+            if (matches(payload.terminals)) resolve(payload.terminals);
+          };
+          unsubscribe = subscription.subscribe({
+            snapshot: inspect,
+            update: (message) => inspect(message.payload),
+            error: reject,
+          });
+          void subscription.ready.catch(reject);
+        }),
+        "Expected terminal collection change",
+      );
+    } finally {
+      unsubscribe?.();
+      await subscription.release();
+    }
+  }
   const rootReady = changed(root, async () => {
     try {
       return await readFile(join(root, "root-ready"), "utf8");
@@ -404,16 +458,14 @@ try {
   if (backend === "herdr")
     await writeFile(
       join(root, "root-process.json"),
-      run("herdr", ["pane", "process-info", rootPane]),
+      run("herdr", ["pane", "process-info", "--pane", rootPane]),
     );
   console.log(`PASS ${backend} real direct Pi root ready; private port=${port}; real systemd`);
   const imported = async () =>
     (
       await client.fetchAgentHistory({ filter: { includeBackground: true }, page: { limit: 50 } })
     ).entries.map((item) => item.agent);
-  const rootAgent = await changed(env.PASEO_HOME, async () =>
-    (await imported()).find((agent) => agent.persistence?.nativeHandle === rootSession),
-  );
+  const rootAgent = await waitAgent(rootSession, "Parity root");
   const rootWorkspace = await client.findWorkspace(rootAgent.workspaceId);
   assert(rootWorkspace.projectId);
   console.log(
@@ -459,9 +511,7 @@ try {
     run("systemctl", ["--user", "show", workerUnit(worker), "-p", "ActiveState", "--value"]).trim(),
     "active",
   );
-  const workerAgent = await changed(env.PASEO_HOME, async () =>
-    (await imported()).find((agent) => agent.persistence?.nativeHandle === worker.sessionFile),
-  );
+  const workerAgent = await waitAgent(worker.sessionFile, "Parity worker");
   const stateRoot = join(env.PI_CODING_AGENT_DIR, "state/background-jobs-v1");
   const { JobStore } = await load("background-job/store.js");
   const { BackgroundJobManager } = await load("background-job/manager.js");
@@ -492,13 +542,32 @@ try {
   const ids = [rootRuntime.presentation, workerRuntime.presentation, launch].map(
     presentationTerminalId,
   );
-  const terminals = await changed(env.PASEO_HOME, async () => {
-    const rows = (await client.listTerminals()).terminals;
-    return ids.every((id) => rows.some((row) => row.id === id)) && rows;
-  });
-  for (const [agent, id] of [
-    [rootAgent, ids[0]],
-    [workerAgent, ids[1]],
+  const terminals = await waitTerminals((rows) =>
+    ids.every((id) => rows.some((row) => row.id === id)),
+  );
+  const { HerdrTopologyBackend, TmuxTopologyBackend } = await load("terminal/topology.js");
+  const nativeBackend =
+    backend === "herdr" ? new HerdrTopologyBackend() : new TmuxTopologyBackend();
+  const nativeSocket = backend === "herdr" ? env.HERDR_SOCKET_PATH : socket;
+  const nativeBefore = await nativeBackend.snapshot(nativeSocket);
+  const nativeIds = nativeBefore.panes
+    .filter((pane) => ids.includes(presentationTerminalId(pane.presentation)))
+    .map((pane) => pane.id);
+  assert.equal(nativeIds.length, 3);
+  await client.setWorkspaceTitle(rootAgent.workspaceId, "Parity renamed");
+  assert.equal((await client.findWorkspace(rootAgent.workspaceId)).title, "Parity renamed");
+  assert.equal(
+    (await nativeBackend.snapshot(nativeSocket)).panes.find((pane) => pane.id === rootPane)
+      .containerName,
+    "Parity renamed",
+  );
+  assert.equal(
+    (await client.findWorkspace(workerAgent.workspaceId)).projectId,
+    rootWorkspace.projectId,
+  );
+  for (const [agent, id, title] of [
+    [rootAgent, ids[0], "Parity root"],
+    [workerAgent, ids[1], "Parity worker"],
   ]) {
     assert.equal(terminals.find((row) => row.id === id).workspaceId, agent.workspaceId);
     assert.equal(
@@ -507,7 +576,8 @@ try {
       ).length,
       1,
     );
-    assert.equal((await client.fetchAgent(agent.id)).agent.id, agent.id);
+    await client.updateAgent(agent.id, { name: title });
+    assert.equal((await client.fetchAgent(agent.id)).agent.title, title);
   }
   assert.equal(terminals.find((row) => row.id === ids[2]).workspaceId, workerAgent.workspaceId);
   const { harnessReadOnlyDescriptorPath } = await import(
@@ -559,7 +629,7 @@ try {
   }
   for (const id of ids.slice(0, 2))
     await attach(id, "PRIVATE_ATTACH_INPUT\r", "ACK_PRIVATE_ATTACH_INPUT");
-  assert.match(await attach(ids[2], "PRIVATE_JOB_INPUT", "PRIVATE_JOB_INPUT"), /child-job-marker/);
+  await attach(ids[2], "", "child-job-marker");
   for (const agent of [rootAgent, workerAgent]) {
     const timeline = await client.fetchAgentTimeline(agent.id);
     assert.match(JSON.stringify(timeline), /PRIVATE_ATTACH_INPUT/);
@@ -571,10 +641,18 @@ try {
   assert.equal(await workerRunning(worker), false);
   worker = undefined;
   await client.archiveAgent(rootAgent.id);
-  await changed(env.PASEO_HOME, async () => {
-    const rows = (await client.listTerminals()).terminals;
-    return ids.every((id) => !rows.some((row) => row.id === id));
-  });
+  await waitTerminals((rows) => ids.every((id) => !rows.some((row) => row.id === id)));
+  let nativeAfter;
+  try {
+    nativeAfter = (await nativeBackend.snapshot(nativeSocket)).panes;
+  } catch (error) {
+    if (!nativeBackend.isMissingServerError(error, nativeSocket)) throw error;
+    nativeAfter = [];
+  }
+  assert.deepEqual(
+    nativeAfter.filter((pane) => nativeIds.includes(pane.id)),
+    [],
+  );
   assert.match(await readFile(rootSession, "utf8"), /ACK_PRIVATE_ATTACH_INPUT/);
   assert.match(
     await readFile(workerAgent.persistence.nativeHandle, "utf8"),
