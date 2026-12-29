@@ -5157,6 +5157,8 @@ export class Session {
     force: boolean,
   ): Promise<boolean> {
     const topology = getTmuxTopology();
+    if (topology && projectId.startsWith("prj_herdr_"))
+      throw new Error("Managed Herdr projects are removed by their harness owner");
     if (!topology || !projectId.startsWith("prj_tmux_")) return true;
     if (!force && this.supports(CLIENT_CAPS.workspaceArchiveWarnings)) {
       const workspaces = (await this.workspaceRegistry.listActive()).filter(

@@ -2657,7 +2657,7 @@ export class AgentManager {
     ({ config, options } = await this.applyAgentCreateHooks(config, options));
     if (hasIndependentHistory(config)) config = { ...config, cwd: resolveIndependentCwd(config) };
     const topology = getTmuxTopology();
-    if (topology && config.provider === "pi") {
+    if (topology && config.provider === "pi" && !topology.isHcWorkspace(options.workspaceId)) {
       const workspaceId =
         options.workspaceId ??
         (await topology.createWorkspace(undefined, config.cwd, options.initialTitle ?? undefined))

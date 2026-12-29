@@ -10,9 +10,25 @@ const install = process.env.PASEO_INSTALL;
 if (!install) throw new Error("Set PASEO_INSTALL to installed lib/paseo directory");
 const server = path.join(install, "packages/server/dist/server/server");
 const schema = pathToFileURL(path.join(server, "workspace-registry.js")).href;
-const source = (
-  await fs.readFile(new URL("./tmux-topology.ts", import.meta.url), "utf8")
-).replaceAll('from "./workspace-registry.js";', `from "${schema}";`);
+const source = (await fs.readFile(new URL("./tmux-topology.ts", import.meta.url), "utf8"))
+  .replaceAll('from "./workspace-registry.js";', `from "${schema}";`)
+  .replaceAll(
+    '"@taugoust/pi-terminal/tmux"',
+    JSON.stringify(
+      pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/tmux.js")).href,
+    ),
+  )
+  .replaceAll(
+    '"@taugoust/pi-terminal/presentation"',
+    JSON.stringify(
+      pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
+        .href,
+    ),
+  )
+  .replace(
+    '"./managed-hc-topology.js"',
+    JSON.stringify(pathToFileURL(path.join(server, "managed-hc-topology.js")).href),
+  );
 const { TmuxTopology, topologyId } = await import(
   process.env.PASEO_TOPOLOGY_COMPILED === "1"
     ? pathToFileURL(path.join(server, "tmux-topology.js")).href
@@ -58,6 +74,7 @@ async function fixture(t) {
   };
   const options = {
     paseoHome: home,
+    hcSnapshot: async () => [],
     launchDirectory: path.join(home, "launches"),
     workspaceRegistry,
     // Keeps what the topology publishes: creating a window checks its project is registered.
@@ -117,6 +134,21 @@ async function fixture(t) {
       }
       return "";
     },
+  };
+  options.backend = {
+    createContainer: async (socket, root, launch) => {
+      const result = await options.run(socket, [
+        launch.newRoot ? "new-session" : "new-window",
+        "-c",
+        launch.cwd,
+        "-n",
+        launch.name,
+      ]);
+      const [rootId, containerId] = launch.newRoot ? result.split("\x1f") : [root, result];
+      return { rootId, containerId, paneId: "%1" };
+    },
+    setTitle: (socket, target, title) =>
+      options.run(socket, ["rename-window", "-t", target.id, title]),
   };
   function fresh() {
     const topology = new TmuxTopology(options);

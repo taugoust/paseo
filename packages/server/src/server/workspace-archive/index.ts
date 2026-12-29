@@ -265,6 +265,8 @@ export function createWorkspaceArchive(
       throw new WorkspaceArchiveCanceledError(new Date().toISOString());
     }
     const topology = getTmuxTopology();
+    if (request.scope.kind === "workspace" && topology?.isHcWorkspace(request.scope.workspaceId))
+      throw new Error("Managed hc workspaces are archived by their harness owner");
     if (
       topology &&
       request.scope.kind === "workspace" &&

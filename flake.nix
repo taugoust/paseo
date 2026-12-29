@@ -53,6 +53,7 @@
           license = (builtins.fromJSON (builtins.readFile ./package.json)).license;
         in
         {
+          terminal-topology = pkgs.callPackage ./nix/terminal-check.nix { paseo = packages.paseo; };
           license-metadata =
             assert packages.paseo.meta.license.spdxId == license;
             assert packages.desktop.meta.license.spdxId == license;
@@ -108,7 +109,9 @@
             packages = [
               pkgs.nodejs_22
               pkgs.python3
+              (pkgs.callPackage ./nix/terminal-package.nix { })
             ];
+            shellHook = "linkPiTerminal";
           };
         }
       );
