@@ -850,10 +850,14 @@ export default async (pi) => {
       .sort(),
     [...nativeIds].sort(),
   );
-  assert.equal(
-    (await client.findWorkspace(workerAgent.workspaceId)).projectId,
-    rootWorkspace.projectId,
+  const workerWorkspace = await client.findWorkspace(workerAgent.workspaceId);
+  const jobWorkspace = await client.findWorkspace(
+    terminals.find((row) => row.id === ids[2]).workspaceId,
   );
+  assert.equal(workerWorkspace.projectId, rootWorkspace.projectId);
+  assert.equal(workerWorkspace.background, true);
+  assert.equal(jobWorkspace.background, true);
+  console.log(`PASS ${backend} worker and job viewer workspaces remain background`);
   for (const [agent, id, title] of [
     [rootAgent, ids[0], "Parity root"],
     [workerAgent, ids[1], "Parity worker"],
@@ -1042,6 +1046,10 @@ export default async (pi) => {
     workerAgent: workerAgent.id,
     job,
     terminals: ids,
+    backgroundWorkspaces: [workerWorkspace, jobWorkspace].map(({ id, background }) => ({
+      id,
+      background,
+    })),
     elapsedMs: Math.round(performance.now() - startedAt),
     cpu: process.cpuUsage(cpuStartedAt),
   };
