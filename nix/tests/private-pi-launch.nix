@@ -38,7 +38,7 @@ let
     paths = [
       herdr herdrCore gitForge pkgs.coreutils pkgs.bash pkgs.which pkgs.nodejs_24
       pkgs.systemd pkgs.util-linux pkgs.gnugrep pkgs.gitMinimal pkgs.taskwarrior3
-      pkgs.direnv pkgs.ripgrep pkgs.openssh pkgs.jq pkgs.curl pkgs.findutils pkgs.tmux
+      pkgs.direnv pkgs.ripgrep pkgs.openssh pkgs.jq pkgs.curl pkgs.findutils pkgs.tmux pkgs.procps
     ];
   };
   claudeBridge = piAgentExtensions.packages.${pkgs.stdenv.hostPlatform.system}.pi-claude-bridge;
