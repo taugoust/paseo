@@ -51,14 +51,15 @@ const paseo = join(root, "bin/paseo"),
 const privatePi = join(root, "bin/pi-private");
 const workerBin = join(await realpath(join(launchPackages, "worker")), "bin");
 const privateWorker = await realpath(join(workerBin, "pi-tui-worker"));
+const immutableTmux = await realpath(join(workerBin, "tmux"));
 const nativeRoutes = {
   hc: join(root, "bin/hc"),
   herdr: join(root, "bin/herdr"),
-  tmux: await realpath(join(workerBin, "tmux")),
+  tmux: join(root, "bin/tmux"),
 };
 const rawHerdr = await realpath(join(launchPackages, "herdr/bin/herdr"));
 const rawHc = await realpath(join(launchPackages, "hc/bin/hc"));
-for (const binary of [privateWorker, nativeRoutes.tmux, rawHerdr, rawHc])
+for (const binary of [privateWorker, immutableTmux, rawHerdr, rawHc])
   assert(binary.startsWith("/nix/store/"), "only immutable declared native tools");
 const privateRpc = join(root, "bin/pi-rpc"),
   privateShim = join(root, "bin/pi-paseo-shim");
@@ -302,19 +303,43 @@ const unsafeKeys = [
 ];
 const unsafeExports = unsafeKeys.map((key) => `export ${key}=${quote(env[key])}`).join("\n");
 // Shell builtins reject wrong endpoints before spawning even the Node guard.
+const clientHostForwarding = `[ "\${PASEO_LISTEN-}" = ${quote(env.PASEO_LISTEN)} ] || { echo 'fixture refuses foreign/missing PASEO_LISTEN' >&2; exit 64; }
+if [ "\${PASEO_HOST+x}" != x ]; then export PASEO_HOST=${quote(env.PASEO_HOST)}; fi\n`;
 const boundaryShell = ["PI_PRIVATE_ROOT", "HC_SOCKET", "HERDR_SOCKET_PATH", "PASEO_HOST"]
   .map(
     (key) =>
       `[ "\${${key}-}" = ${quote(env[key])} ] || { echo ${quote("fixture refuses foreign " + key)} >&2; exit 64; }`,
   )
   .join("\n");
+const nativeBoundaryShell = clientHostForwarding + boundaryShell;
+// Daemon launch deliberately strips client-only PASEO_HOST. Forward only its captured
+// private value, then invoke the same guards; never replace a present wrong host.
+const daemonEnvironment = { ...env };
+delete daemonEnvironment.PASEO_HOST;
+const noListenEnvironment = { ...daemonEnvironment };
+delete noListenEnvironment.PASEO_LISTEN;
+for (const invalid of [
+  { ...env, PASEO_HOST: "127.0.0.1:6767" },
+  { ...daemonEnvironment, PASEO_LISTEN: "127.0.0.1:6767" },
+  noListenEnvironment,
+])
+  assert.equal(
+    spawnSync(join(runtimeBin, "bash"), ["-c", nativeBoundaryShell], { env: invalid }).status,
+    64,
+  );
+assert.equal(
+  spawnSync(join(runtimeBin, "bash"), ["-c", nativeBoundaryShell], { env: daemonEnvironment })
+    .status,
+  0,
+);
 for (const [name, raw] of [
   ["herdr", rawHerdr],
   ["hc", rawHc],
+  ["tmux", immutableTmux],
 ])
   await writeFile(
     nativeRoutes[name],
-    `#!/bin/sh\nset -eu\n${boundaryShell}\nNODE_OPTIONS='' ${quote(process.execPath)} ${quote(launchGuard)}\nexec ${quote(raw)} "$@"\n`,
+    `#!/bin/sh\nset -eu\n${nativeBoundaryShell}\nNODE_OPTIONS='' ${quote(process.execPath)} ${quote(launchGuard)}\nexec ${quote(raw)} "$@"\n`,
     { mode: 0o700 },
   );
 const writeLauncher = async (file, argv, exports = "") =>
