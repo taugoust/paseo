@@ -383,10 +383,19 @@ try {
     "/bin/sh",
     "-i",
   ]).trim();
-  const { readSnapshot, topologyId } = await import(
+  const { readSnapshot } = await import(
     pathToFileURL(join(installed, "packages/server/dist/server/server/tmux-topology.js"))
   );
-  const tmuxId = topologyId("trm", socket, (await readSnapshot(socket)).serverId, pane);
+  const { terminalTopologyId } = await import(
+    pathToFileURL(join(installed, "node_modules/@taugoust/pi-terminal/dist/topology.js"))
+  );
+  const tmuxId = terminalTopologyId(
+    "trm",
+    "tmux",
+    socket,
+    (await readSnapshot(socket)).serverId,
+    pane,
+  );
   await changed(env.PASEO_HOME, async () =>
     (await client.listTerminals()).terminals.some((terminal) => terminal.id === tmuxId),
   );
