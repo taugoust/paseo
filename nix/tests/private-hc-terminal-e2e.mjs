@@ -366,6 +366,7 @@ try {
     return connected;
   };
   client = await openClient();
+  const shellPrompt = `PRIVATE_TMUX_READY_${nonce}> `;
   const pane = run("tmux", [
     "-S",
     socket,
@@ -376,6 +377,8 @@ try {
     "#{pane_id}",
     "-s",
     `private-${nonce}`,
+    "-e",
+    `PS1=${shellPrompt}`,
     "/bin/sh",
   ]).trim();
   const { readSnapshot, topologyId } = await import(
@@ -385,7 +388,13 @@ try {
   await changed(env.PASEO_HOME, async () =>
     (await client.listTerminals()).terminals.some((terminal) => terminal.id === tmuxId),
   );
-  await attach(tmuxId, "printf 'RETAINED_%s\\n' 'TMUX_PROXY'\r", "RETAINED_TMUX_PROXY");
+  await attach(
+    tmuxId,
+    "printf 'RETAINED_%s\\n' 'TMUX_PROXY'\r",
+    "RETAINED_TMUX_PROXY",
+    undefined,
+    shellPrompt,
+  );
   console.log(`PASS retained tmux pane proxy ${tmuxId}`);
   const runtimeDirectory = join(env.HOME, ".pi/paseo-bridge/runtimes");
   const runtimeRecord = async () => {
@@ -465,7 +474,7 @@ try {
   console.log(
     `PASS imported exact Pi session agent=${runtime.agentId}; linked job=${job} terminal=${jobTerminalId}`,
   );
-  async function attach(terminalId, input, expected, hcAddress) {
+  async function attach(terminalId, input, expected, hcAddress, readyPrompt = "") {
     let events, dimensions;
     if (hcAddress) {
       events = spawn("hc", ["events", "--terminal", hcAddress, "--json"], {
@@ -491,7 +500,11 @@ try {
     let output = "",
       resolveOutput,
       rejectOutput,
-      resolveReplay;
+      resolveReplay,
+      resolveReady;
+    const ready = new Promise((resolve) => {
+      resolveReady = resolve;
+    });
     let inputSent = false;
     const replay = new Promise((resolve) => {
       resolveReplay = resolve;
@@ -506,6 +519,7 @@ try {
       if (event.type === "output") data = event.data;
       else if (event.replay.type === "data") data = event.replay.data;
       output += new TextDecoder().decode(data);
+      if (output.includes(readyPrompt)) resolveReady();
       if (inputSent && event.type === "output") {
         void client
           .captureTerminal(terminalId, { stripAnsi: true })
@@ -517,6 +531,8 @@ try {
     });
     assert.equal((await subscription.ready).error, null);
     await within(replay, `terminal ${terminalId} did not finish replay`);
+    // Replay can finish before the interactive shell starts reading input.
+    await within(ready, `terminal ${terminalId} missing prompt ${readyPrompt}`);
     output = "";
     client.sendTerminalInput(terminalId, { type: "resize", rows: 31, cols: 97, intent: "claim" });
     inputSent = true;
