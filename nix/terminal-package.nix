@@ -3,8 +3,8 @@ let
   source = fetchFromGitHub {
     owner = "taugoust";
     repo = "pi-agent-extensions";
-    rev = "6f6c8a629cfb86ccba8e49f6f0e6c439b98bbefc";
-    hash = "sha256-tw08C4yh5H9eitOJd+rz0N1TsJHT7zNvXOX3ynToHS0=";
+    rev = "fb8e80878544eebe03be4a8749c1049bfd1af138";
+    hash = "sha256-rPB/5tUstlgqu7ab99xtEJ3yOJ2ClIvNGv7zDk9eaVg=";
   };
 in
 callPackage "${source}/terminal/package.nix" { }
