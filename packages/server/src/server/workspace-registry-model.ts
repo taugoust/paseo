@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { isRealpathInsideRoot } from "../utils/path.js";
+import { isTopologyId } from "./terminal-topology-id.js";
 
 import type {
   ProjectCheckoutLitePayload,
@@ -143,7 +144,7 @@ export function reconcileWorkspacePlacement(input: {
   checkout: ProjectCheckoutLitePayload | null;
   updatedAt: string;
 }): WorkspacePlacementUpdate | null {
-  if (input.workspace.workspaceId.startsWith("wks_tmux_")) return null;
+  if (isTopologyId(input.workspace.workspaceId, "wks")) return null;
   if (!input.checkout) return null;
   const observed = initialWorkspacePlacement({
     source: "checkout",

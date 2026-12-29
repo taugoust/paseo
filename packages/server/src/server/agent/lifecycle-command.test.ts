@@ -5,7 +5,10 @@ import { describe, expect, test, vi } from "vitest";
 import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { TmuxTopology, topologyId, type Snapshot } from "../tmux-topology.js";
+import { terminalTopologyId } from "@taugoust/pi-terminal/topology";
+import { TmuxTopology, type Snapshot } from "../tmux-topology.js";
+
+const topologyId = (kind: string, ...parts: string[]) => terminalTopologyId(kind, "tmux", ...parts);
 import type { StoredAgentRecord } from "./agent-storage.js";
 import {
   archiveAgentCommand,
@@ -67,6 +70,8 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
       ? ({ status: "settled" } as const)
       : ({ status: "not_running" } as const);
   }
+
+  async awaitArchiveBefore(): Promise<void> {}
 
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
     this.archivedAgentIds.push(agentId);
@@ -217,6 +222,7 @@ describe("agent lifecycle commands", () => {
       });
       const run = vi.fn(async () => "");
       const replacement: Snapshot = {
+        backend: "tmux",
         socket,
         serverId: "99999998:1:2",
         sessions: [
@@ -237,6 +243,7 @@ describe("agent lifecycle commands", () => {
             command: "bash",
             infrastructure: false,
             agent: false,
+            observation: { id: "%1", title: "%1" } as Snapshot["panes"][number]["observation"],
           },
         ],
       };
@@ -292,7 +299,6 @@ describe("agent lifecycle commands", () => {
         };
         const topology = new TmuxTopology({
           paseoHome: home,
-          hcSnapshot: async () => [],
           logger,
           snapshot,
           run,

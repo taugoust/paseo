@@ -196,6 +196,7 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
     agentManager: {
       listAgents: () => [],
       getAgent: () => null,
+      awaitArchiveBefore: async () => {},
       archiveAgent: vi.fn(async (agentId: string) => {
         archivedAgentIds.push(agentId);
         return { archivedAt: new Date().toISOString() };
@@ -1444,6 +1445,7 @@ describe("archiveByScope", () => {
       listAgents: () => [{ id: liveAgentId, workspaceId: targetWorkspaceId }] as ManagedAgent[],
       getAgent: (agentId: string) =>
         agentId === liveAgentId ? ({ id: liveAgentId } as ManagedAgent) : null,
+      awaitArchiveBefore: async () => {},
       archiveAgent: vi.fn(async (agentId: string) => {
         deps.archivedAgentIds.push(agentId);
         return { archivedAt: new Date().toISOString() };
@@ -1492,6 +1494,7 @@ describe("archiveByScope", () => {
     deps.agentManager = {
       listAgents: () => [{ id: agentId, workspaceId }] as ManagedAgent[],
       getAgent: () => null,
+      awaitArchiveBefore: async () => {},
       archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
       archiveSnapshot: vi.fn(async (id: string) => {
         deps.archivedSnapshotIds.push(id);

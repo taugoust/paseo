@@ -44,7 +44,10 @@ export interface ArchiveDependencies {
   github: ForgeService;
   workspaceGitService: Pick<WorkspaceGitService, "invalidateWorktrees" | "scheduleRefreshForCwd">;
   projectConfigStore: Pick<ProjectConfigStore, "read">;
-  agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot">;
+  agentManager: Pick<
+    AgentManager,
+    "listAgents" | "getAgent" | "awaitArchiveBefore" | "archiveAgent" | "archiveSnapshot"
+  >;
   agentStorage: Pick<AgentStorage, "listByWorkspace">;
   // Resolves the worktree at a path to its workspaceId for archive-by-path. The
   // path uniquely identifies a worktree workspace; this is a directory lookup for
@@ -87,6 +90,13 @@ export class WorkspaceArchiveCanceledError extends Error {
   constructor(public readonly archivedAt: string) {
     super("Workspace archive was canceled");
     this.name = "WorkspaceArchiveCanceledError";
+  }
+}
+
+export class UnadmittedWorkspaceAgentError extends Error {
+  constructor(agentId: string) {
+    super(`Agent ${agentId} was created during the workspace archive; archive the workspace again`);
+    this.name = "UnadmittedWorkspaceAgentError";
   }
 }
 
@@ -139,16 +149,10 @@ export type ArchiveWorkspaceContentsDependencies = Pick<
   "agentManager" | "agentStorage" | "killTerminalsForWorkspace" | "sessionLogger"
 >;
 
-// Tears down everything OWNED by a single workspace record: its live agents,
-// its persisted-but-not-running agent snapshots, and its terminals. Scoped by
-// workspaceId so a sibling workspace sharing the same directory is untouched.
-// Returns the set of archived agent ids.
-export async function archiveWorkspaceContents(
-  dependencies: ArchiveWorkspaceContentsDependencies,
+async function listWorkspaceAgents(
+  dependencies: Pick<ArchiveDependencies, "agentManager" | "agentStorage" | "sessionLogger">,
   workspaceId: string,
-  archivedAt = new Date().toISOString(),
-  options?: { actorAgentId?: string },
-): Promise<Set<string>> {
+): Promise<{ archivedAgents: Set<string>; agentIdsToArchive: string[] }> {
   const archivedAgents = new Set<string>();
 
   const liveAgents = dependencies.agentManager
@@ -178,21 +182,52 @@ export async function archiveWorkspaceContents(
       ...matchingStoredRecords.filter((record) => !record.archivedAt).map((record) => record.id),
     ]),
   ];
+  return { archivedAgents, agentIdsToArchive };
+}
+
+/**
+ * Runs agent.archive.before for each workspace agent not yet in `admitted` and returns the
+ * grown set. Call it again right before teardown: agents can be created while a hook waits.
+ */
+export async function admitWorkspaceAgentArchives(
+  dependencies: Pick<ArchiveDependencies, "agentManager" | "agentStorage" | "sessionLogger">,
+  workspaceIds: readonly string[],
+  admitted: ReadonlySet<string> = new Set(),
+): Promise<Set<string>> {
+  const next = new Set(admitted);
+  for (const workspaceId of workspaceIds) {
+    const { agentIdsToArchive } = await listWorkspaceAgents(dependencies, workspaceId);
+    for (const agentId of agentIdsToArchive) {
+      await dependencies.agentManager.awaitArchiveBefore(agentId, next);
+      next.add(agentId);
+    }
+  }
+  return next;
+}
+
+// Tears down everything OWNED by a single workspace record: its admitted agents,
+// its persisted-but-not-running agent snapshots, and its terminals. Scoped by
+// workspaceId so a sibling workspace sharing the same directory is untouched.
+// An agent missing from `admitted` makes it refuse before teardown. Returns the archived agent ids.
+export async function archiveWorkspaceContents(
+  dependencies: ArchiveWorkspaceContentsDependencies,
+  workspaceId: string,
+  archivedAt: string,
+  options: { actorAgentId?: string; admitted: ReadonlySet<string> },
+): Promise<Set<string>> {
+  const { archivedAgents, agentIdsToArchive } = await listWorkspaceAgents(
+    dependencies,
+    workspaceId,
+  );
+  const unadmitted = agentIdsToArchive.find((id) => !options.admitted.has(id));
+  if (unadmitted) throw new UnadmittedWorkspaceAgentError(unadmitted);
   const [agentResults, [terminalResult]] = await Promise.all([
     Promise.allSettled(
-      agentIdsToArchive.map((agentId) => {
-        const archiveOptions = options?.actorAgentId
-          ? { actorAgentId: options.actorAgentId }
-          : undefined;
-        if (dependencies.agentManager.getAgent(agentId)) {
-          return archiveOptions
-            ? dependencies.agentManager.archiveAgent(agentId, archivedAt, archiveOptions)
-            : dependencies.agentManager.archiveAgent(agentId, archivedAt);
-        }
-        return archiveOptions
-          ? dependencies.agentManager.archiveSnapshot(agentId, archivedAt, archiveOptions)
-          : dependencies.agentManager.archiveSnapshot(agentId, archivedAt);
-      }),
+      agentIdsToArchive.map((agentId) =>
+        dependencies.agentManager.getAgent(agentId)
+          ? dependencies.agentManager.archiveAgent(agentId, archivedAt, options)
+          : dependencies.agentManager.archiveSnapshot(agentId, archivedAt, options),
+      ),
     ),
     Promise.allSettled([dependencies.killTerminalsForWorkspace(workspaceId)]),
   ]);

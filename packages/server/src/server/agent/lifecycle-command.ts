@@ -15,9 +15,10 @@ export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
+  awaitArchiveBefore(agentId: string): Promise<void>;
   archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; admitted?: ReadonlySet<string> },
   ): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
@@ -133,8 +134,6 @@ async function retireTopologyGhost(
   agentId: string,
   historyOnly: boolean,
 ): Promise<boolean> {
-  if (topology.isHcWorkspace(prior?.workspaceId))
-    throw new Error("Managed hc workers are archived by their harness owner");
   if (prior?.provider !== "pi") return false;
   const workspaceId = prior.workspaceId ?? undefined;
   if (!historyOnly && (await topology.archiveUnmappedAgent(agentId, workspaceId))) return true;
@@ -181,9 +180,10 @@ async function archivePlannedAgent(
     if (!record.archivedAt) throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
     return { agentId, archivedAt: record.archivedAt, record };
   }
-  const { archivedAt } = options?.actorAgentId
-    ? await dependencies.agentManager.archiveAgentForClient(agentId, options)
-    : await dependencies.agentManager.archiveAgentForClient(agentId);
+  const { archivedAt } = await dependencies.agentManager.archiveAgentForClient(agentId, {
+    ...options,
+    admitted: new Set([agentId]),
+  });
   const record = await dependencies.agentStorage.get(agentId);
   return { agentId, archivedAt, record };
 }
@@ -193,6 +193,7 @@ export async function archiveAgentCommand(
   agentId: string,
   options?: { actorAgentId?: string },
 ): Promise<ArchiveAgentResult> {
+  await dependencies.agentManager.awaitArchiveBefore(agentId);
   const plan = await prepareArchive(dependencies, agentId);
   return archivePlannedAgent(dependencies, agentId, plan, options);
 }

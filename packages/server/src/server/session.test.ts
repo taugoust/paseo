@@ -2720,6 +2720,7 @@ describe("session provider refresh cwd routing", () => {
   test("list_provider_models_request awaits warmup and emits ready models", async () => {
     const messages: unknown[] = [];
     const warmupDeferred = deferred<void>();
+    const warmupStarted = deferred<void>();
     const {
       manager: providerSnapshotManager,
       getSnapshot,
@@ -2746,7 +2747,10 @@ describe("session provider refresh cwd routing", () => {
         },
       ]),
     );
-    warmUpSnapshotForCwd.mockReturnValue(warmupDeferred.promise);
+    warmUpSnapshotForCwd.mockImplementation(() => {
+      warmupStarted.resolve();
+      return warmupDeferred.promise;
+    });
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
     const responsePromise = session.handleMessage({
@@ -2755,6 +2759,7 @@ describe("session provider refresh cwd routing", () => {
       requestId: "models-loading-home",
     });
 
+    await warmupStarted.promise;
     expect(warmUpSnapshotForCwd).toHaveBeenCalledWith({
       cwd: undefined,
       providers: ["codex"],
@@ -8337,6 +8342,7 @@ describe("session agent_update and agent_stream ordering", () => {
           return { kind: "unchanged" };
         },
         getTimeline: async () => [],
+        awaitArchiveBefore: async () => {},
         archiveAgentForClient: async (_agentId: string) => {
           const archivedAt = "2026-12-01T10:05:00.000Z";
           liveAgent = null;
@@ -8493,7 +8499,7 @@ describe("session agent_update and agent_stream ordering", () => {
     const archiveCommandPaused = new Promise<void>((resolve) => {
       markArchiveCommandPaused = resolve;
     });
-    let archiveReadCount = 0;
+    let archiveReadPaused = false;
 
     let session!: ReturnType<typeof createSessionForTest>;
     let emitManagerEvent!: (event: unknown) => void;
@@ -8507,6 +8513,7 @@ describe("session agent_update and agent_stream ordering", () => {
         },
         effectiveOptionsFor: () => ({}),
         getAgent: () => null,
+        awaitArchiveBefore: async () => {},
         archiveAgentForClient: async () => {
           const archivedAt = "2026-12-01T10:05:00.000Z";
           storedRecord = {
@@ -8537,9 +8544,9 @@ describe("session agent_update and agent_stream ordering", () => {
       agentStorage: {
         get: async (id: string) => {
           if (id !== storedRecord.id) return null;
-          archiveReadCount += 1;
-          // Pause the stale post-archiveAgentForClient read inside archiveAgentCommand.
-          if (archiveReadCount === 1) {
+          // Pause the post-archive read, not the provider-subagent existence check.
+          if (storedRecord.archivedAt && !archiveReadPaused) {
+            archiveReadPaused = true;
             const staleSnapshot = { ...storedRecord };
             markArchiveCommandPaused();
             await blockArchiveStorageRead;

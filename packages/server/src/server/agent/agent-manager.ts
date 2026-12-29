@@ -2,7 +2,7 @@ import {
   hasIndependentHistory,
   resolveIndependentCwd,
 } from "./providers/pi/independent-session.js";
-import { getTmuxTopology } from "../tmux-topology.js";
+import { getTmuxTopology, isTopologyId } from "../tmux-topology.js";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -2657,7 +2657,7 @@ export class AgentManager {
     ({ config, options } = await this.applyAgentCreateHooks(config, options));
     if (hasIndependentHistory(config)) config = { ...config, cwd: resolveIndependentCwd(config) };
     const topology = getTmuxTopology();
-    if (topology && config.provider === "pi" && !topology.isHcWorkspace(options.workspaceId)) {
+    if (topology && config.provider === "pi") {
       const workspaceId =
         options.workspaceId ??
         (await topology.createWorkspace(undefined, config.cwd, options.initialTitle ?? undefined))
@@ -4114,10 +4114,26 @@ export class AgentManager {
     };
   }
 
+  /** Plugins refuse an archive by throwing before it cancels, tears down or saves anything. */
+  async awaitArchiveBefore(agentId: string, admitted?: ReadonlySet<string>): Promise<void> {
+    if (admitted?.has(agentId)) return;
+    const live = this.agents.get(agentId);
+    const record = live ? null : await this.registry?.get(agentId);
+    if (live && !live.internal) {
+      await this.pluginLifecycle?.wait("agent.archive.before", {
+        agent: describeHookAgent({ ...live, title: live.config.title }),
+      });
+    } else if (record && !record.archivedAt && !record.internal) {
+      await this.pluginLifecycle?.wait("agent.archive.before", {
+        agent: describeHookAgent(record),
+      });
+    }
+  }
+
   async archiveAgent(
     agentId: string,
     archivedAt?: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; admitted?: ReadonlySet<string> },
   ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, archivedAt, () =>
       this.archiveAgentUnlocked(agentId, archivedAt, options),
@@ -4126,9 +4142,10 @@ export class AgentManager {
 
   async archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; admitted?: ReadonlySet<string> },
   ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
+      await this.awaitArchiveBefore(agentId, options?.admitted);
       const preClosure = this.capturePreClosureActiveState(agentId);
       const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
       try {
@@ -4139,6 +4156,7 @@ export class AgentManager {
         return await this.archiveAgentUnlocked(agentId, undefined, {
           ...options,
           preClosure,
+          admitted: new Set([agentId]),
         });
       } finally {
         releaseArchiveGuard?.();
@@ -4170,6 +4188,7 @@ export class AgentManager {
         wasActive: boolean;
         hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
       };
+      admitted?: ReadonlySet<string>;
     },
   ): Promise<{ archivedAt: string }> {
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
@@ -4190,7 +4209,7 @@ export class AgentManager {
           const archived = await this.archiveSnapshotUnlocked(
             agentId,
             requestedArchivedAt ?? new Date().toISOString(),
-            { actorAgentId: options?.actorAgentId, preClosure },
+            { actorAgentId: options?.actorAgentId, preClosure, admitted: options?.admitted },
           );
           if (!archived.archivedAt) {
             throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
@@ -4201,6 +4220,7 @@ export class AgentManager {
       validateAgentId(agentId, "archiveAgent");
       throw new Error(`Unknown agent '${agentId}'`);
     }
+    await this.awaitArchiveBefore(agentId, options?.admitted);
     await this.cancelAgentRunBefore(agentId, "archive");
     if (agent.internal) {
       // Nothing about an internal agent is on disk, and archiving must not put
@@ -4959,7 +4979,7 @@ export class AgentManager {
   async archiveSnapshot(
     agentId: string,
     archivedAt: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; admitted?: ReadonlySet<string> },
   ): Promise<StoredAgentRecord> {
     return this.runLifecycleMutation(agentId, () =>
       this.archiveSnapshotUnlocked(agentId, archivedAt, options),
@@ -4975,6 +4995,7 @@ export class AgentManager {
         wasActive: boolean;
         hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
       };
+      admitted?: ReadonlySet<string>;
     },
   ): Promise<StoredAgentRecord> {
     const registry = this.requireRegistry();
@@ -4992,6 +5013,8 @@ export class AgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
+
+    await this.awaitArchiveBefore(agentId, options?.admitted);
 
     // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
     const nextRecord = await this.persistArchivedRecord(record, {
@@ -5100,7 +5123,7 @@ export class AgentManager {
         !record ||
         record.provider !== "pi" ||
         record.workspaceId !== workspaceId ||
-        !workspaceId.startsWith("wks_tmux_")
+        !isTopologyId(workspaceId, "wks")
       )
         return false;
       const archivedAt = record.archivedAt ?? new Date().toISOString();

@@ -129,6 +129,7 @@ describe("snapshot mutation ownership boundary", () => {
           subscribe: () => () => {},
           listAgents: () => [],
           getAgent: () => null,
+          awaitArchiveBefore: async () => {},
           archiveAgentForClient,
           updateAgentMetadata,
         }),
@@ -170,7 +171,9 @@ describe("snapshot mutation ownership boundary", () => {
     );
 
     const archiveResult = await session.archiveAgentForClose("agent-1");
-    expect(archiveAgentForClient).toHaveBeenCalledExactlyOnceWith("agent-1");
+    expect(archiveAgentForClient).toHaveBeenCalledExactlyOnceWith("agent-1", {
+      admitted: new Set(["agent-1"]),
+    });
     expect(archiveResult.archivedAt).toBeTruthy();
 
     await session.handleUpdateAgentRequest(
