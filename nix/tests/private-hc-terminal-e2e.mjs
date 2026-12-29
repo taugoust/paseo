@@ -527,7 +527,7 @@ try {
         void client.captureTerminal(terminalId, { stripAnsi: true }).then(
           (capture) => {
             lastCapture = JSON.stringify(capture, null, 2);
-            return capture.lines.join("\n").includes(expected) && resolveOutput();
+            return capture.lines.join("").includes(expected) && resolveOutput();
           },
           (error) => {
             lastCapture = JSON.stringify(error, Object.getOwnPropertyNames(error), 2);
