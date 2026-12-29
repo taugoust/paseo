@@ -8342,6 +8342,7 @@ describe("session agent_update and agent_stream ordering", () => {
           return { kind: "unchanged" };
         },
         getTimeline: async () => [],
+        awaitArchiveBefore: async () => {},
         archiveAgentForClient: async (_agentId: string) => {
           const archivedAt = "2026-12-01T10:05:00.000Z";
           liveAgent = null;
@@ -8512,6 +8513,7 @@ describe("session agent_update and agent_stream ordering", () => {
         },
         effectiveOptionsFor: () => ({}),
         getAgent: () => null,
+        awaitArchiveBefore: async () => {},
         archiveAgentForClient: async () => {
           const archivedAt = "2026-12-01T10:05:00.000Z";
           storedRecord = {

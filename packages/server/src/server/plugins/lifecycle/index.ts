@@ -298,9 +298,9 @@ const sessionOpenLocalResultSchema = beforeSchemas["agent.open.before"]
   .strip();
 
 export interface PluginLifecycle {
-  wait(
-    name: "worktree.create.after",
-    payload: PluginHookPayload<"worktree.create.after">,
+  wait<Name extends "worktree.create.after" | "agent.archive.before">(
+    name: Name,
+    payload: PluginHookPayload<Name>,
   ): Promise<void>;
   emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void;
   before<Name extends PluginLifecycleBeforeName>(

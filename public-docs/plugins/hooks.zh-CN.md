@@ -60,6 +60,7 @@ Paseo 只观察返回的 Promise，因此独立任务没有错误报告，也没
 | `agent.create.after`       | 否   | `{ agent }`                                            |                                                                         |
 | `agent.open.before`        | 是   | `{ request }`                                          | 仅用于启动的 `env`、`appendSystemPrompt`、`tools`、`mcpServers`、`wrap` |
 | `agent.close.after`        | 否   | `{ agent }`                                            |                                                                         |
+| `agent.archive.before`     | 是   | `{ agent }`                                            | 不可修改；抛出错误可拒绝归档                                            |
 | `agent.archive.after`      | 否   | `{ agent, archivedAt }`                                |                                                                         |
 | `agent.turn.before`        | 否   | `{ agent, turnId }`                                    |                                                                         |
 | `agent.turn.after`         | 否   | `{ agent, turnId, outcome }`                           |                                                                         |
@@ -636,6 +637,10 @@ server.addHook("agent.close.after", async ({ agent }) => {
   console.log(agent);
 });
 ```
+
+## agent.archive.before {#agentarchivebefore}
+
+收到 `{ agent }`，适用于运行中和仅存储的 Agent。Paseo 会等待处理函数完成，之后才取消轮次、关闭提供程序或其窗格、或保存归档状态。工作区归档（无论是否强制）会先为其 Agent 等待此钩子，之后才关闭工作区；被拒绝时工作区保持打开。抛出错误可拒绝归档；调用方会收到错误，Agent 保持未归档。内部辅助 Agent 不触发此钩子。随父 Agent 一起归档的子 Agent，钩子在子 Agent 的生命周期队列内执行；请勿等待该 Agent 的另一个生命周期变更。
 
 ## agent.archive.after {#agentarchiveafter}
 

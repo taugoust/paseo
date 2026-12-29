@@ -101,6 +101,7 @@ function createDeps(input: {
       getAgent: vi.fn((id: string) =>
         liveAgents.find((a) => a.id === id),
       ) as unknown as ArchiveDependencies["agentManager"]["getAgent"],
+      awaitArchiveBefore: async () => {},
       archiveAgent,
       archiveSnapshot: vi.fn(async () => undefined),
     },

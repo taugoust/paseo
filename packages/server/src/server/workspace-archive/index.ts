@@ -6,8 +6,10 @@ import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 import { createRealpathAwarePathMatcher } from "../../utils/path.js";
 import { runWithGitCommandPriority } from "../../utils/run-git-command.js";
 import {
+  admitWorkspaceAgentArchives,
   archiveWorkspaceContents,
   WorkspaceArchiveCanceledError,
+  UnadmittedWorkspaceAgentError,
   type ActiveWorkspaceRef,
   type ArchiveDependencies,
   type ArchiveScope,
@@ -359,6 +361,8 @@ export function createWorkspaceArchive(
         }
       }
 
+      const admitted = await admitWorkspaceAgentArchives(dependencies, targetWorkspaceIds);
+      checkpoint();
       await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
       checkpoint();
 
@@ -382,6 +386,7 @@ export function createWorkspaceArchive(
             requestId: request.requestId,
             checkpoint,
             archivedAt,
+            admitted,
             ...(request.actorAgentId ? { actorAgentId: request.actorAgentId } : {}),
           },
         );
@@ -767,11 +772,18 @@ async function archiveTargetRecords(
     requestId: string;
     checkpoint: () => void;
     archivedAt: string;
+    admitted: ReadonlySet<string>;
     actorAgentId?: string;
   },
 ): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
   const archivedAgents = new Set<string>();
   const archivedWorkspaceIds: string[] = [];
+  const admitted = await admitWorkspaceAgentArchives(
+    dependencies,
+    targetWorkspaceIds,
+    options.admitted,
+  );
+  options.checkpoint();
 
   const results = await Promise.allSettled(
     targetWorkspaceIds.map(async (workspaceId) => {
@@ -779,7 +791,7 @@ async function archiveTargetRecords(
         dependencies,
         workspaceId,
         options.archivedAt,
-        options.actorAgentId ? { actorAgentId: options.actorAgentId } : undefined,
+        { admitted, actorAgentId: options.actorAgentId },
       );
       // Agents and terminals are down, the record is not: an abort here leaves the workspace
       // listed, and cancellation restores agents carrying this operation stamp.
@@ -795,7 +807,10 @@ async function archiveTargetRecords(
       for (const agentId of result.value.agents) {
         archivedAgents.add(agentId);
       }
-    } else if (result.reason instanceof WorkspaceArchiveCanceledError) {
+    } else if (
+      result.reason instanceof WorkspaceArchiveCanceledError ||
+      result.reason instanceof UnadmittedWorkspaceAgentError
+    ) {
       throw result.reason;
     } else {
       dependencies.sessionLogger?.warn(
