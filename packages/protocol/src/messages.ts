@@ -8174,6 +8174,7 @@ export const KillTerminalResponseSchema = z.object({
   payload: z.object({
     terminalId: z.string(),
     success: z.boolean(),
+    error: z.string().optional(),
     requestId: z.string(),
   }),
 });

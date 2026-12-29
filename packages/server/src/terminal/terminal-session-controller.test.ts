@@ -1051,7 +1051,11 @@ describe("terminal-session-controller backpressure snapshot fallback", () => {
   });
 });
 
-function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp = false) {
+function exitFixture(
+  readReplay: () => Promise<ReplayFixture | null>,
+  backedUp = false,
+  killTerminalAndWait = async () => {},
+) {
   const outputs = new Set<(message: ServerMessage) => void>();
   const exits = new Set<Parameters<TerminalSession["onExit"]>[0]>();
   const terminal: TerminalSession = {
@@ -1097,7 +1101,7 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
     setTerminalActivity: async () => true,
     clearTerminalAttention: async () => false,
     killTerminal() {},
-    async killTerminalAndWait() {},
+    killTerminalAndWait,
     captureTerminal: async () => ({ lines: [], totalLines: 0 }),
     listDirectories: () => [],
     killAll() {},
@@ -1160,6 +1164,40 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
     },
   };
 }
+
+test("returns the terminal close refusal without an error stack", async () => {
+  const reason = "Active/starting or adopted background jobs: job-running";
+  const f = exitFixture(
+    async () => null,
+    false,
+    async () => {
+      throw new Error(reason);
+    },
+  );
+  try {
+    const request = {
+      type: "kill_terminal_request" as const,
+      terminalId: "exit-terminal",
+      requestId: "kill",
+    };
+    const source = {};
+    f.delivery.attach(source, false);
+    await f.delivery.request(source, request, () => f.controller.dispatch(request, f.delivery));
+    expect(f.frames.map((row) => row.message)).toEqual([
+      {
+        type: "kill_terminal_response",
+        payload: {
+          terminalId: request.terminalId,
+          success: false,
+          error: reason,
+          requestId: "kill",
+        },
+      },
+    ]);
+  } finally {
+    await f.delivery.close();
+  }
+});
 
 describe("terminal output before natural exit", () => {
   test.each([true, false])(
