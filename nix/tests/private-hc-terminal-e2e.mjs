@@ -379,7 +379,9 @@ try {
     `private-${nonce}`,
     "-e",
     `PS1=${shellPrompt}`,
+    // Direct argv avoids a default-shell -c hop that strips PS1.
     "/bin/sh",
+    "-i",
   ]).trim();
   const { readSnapshot, topologyId } = await import(
     pathToFileURL(join(installed, "packages/server/dist/server/server/tmux-topology.js"))
