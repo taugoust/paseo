@@ -1,8 +1,8 @@
 // One offline real-service scenario, run against both private terminal backends.
-// cpu-slot timeout 180 node fixture INSTALL RAW_PI PI_MODULES PRODUCER BRIDGE TSC TMUX_PROXY
+// cpu-slot timeout 180 node fixture INSTALL RAW_PI PI_MODULES PRODUCER BRIDGE TSC TMUX_PROXY FULL_PACKAGES
 import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
-import { watch, createWriteStream } from "node:fs";
+import { watch, createWriteStream, existsSync, realpathSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import {
   cp,
@@ -15,13 +15,14 @@ import {
   writeFile,
 } from "node:fs/promises";
 import net from "node:net";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [installed, pi, piModules, producer, bridge, tsc, tmuxProxy, backend] = process.argv.slice(2);
+const [installed, pi, piModules, producer, bridge, tsc, tmuxProxy, launchPackages, backend] =
+  process.argv.slice(2);
 assert(
-  tmuxProxy,
-  "usage: fixture INSTALL RAW_PI PI_MODULES PRODUCER BRIDGE TSC TMUX_PROXY [tmux|herdr]",
+  launchPackages,
+  "usage: fixture INSTALL RAW_PI PI_MODULES PRODUCER BRIDGE TSC TMUX_PROXY FULL_PACKAGES [tmux|herdr]",
 );
 if (!backend) {
   for (const target of ["tmux", "herdr"]) {
@@ -43,12 +44,29 @@ assert(
   "use raw Pi, never a deployed wrapper",
 );
 const nonce = randomBytes(12).toString("hex");
-const root = await mkdtemp(`/tmp/terminal-parity-${backend}-`);
+const root = await realpath(await mkdtemp(`/tmp/terminal-parity-${backend}-`));
 console.log(`PRIVATE_ROOT=${root}`);
 const paseo = join(root, "bin/paseo"),
   socket = join(root, "tmux.sock");
+const privatePi = join(root, "bin/pi-private");
+const workerBin = join(await realpath(join(launchPackages, "worker")), "bin");
+const privateWorker = await realpath(join(workerBin, "pi-tui-worker"));
+const nativeRoutes = {
+  hc: join(root, "bin/hc"),
+  herdr: join(root, "bin/herdr"),
+  tmux: await realpath(join(workerBin, "tmux")),
+};
+const rawHerdr = await realpath(join(launchPackages, "herdr/bin/herdr"));
+const rawHc = await realpath(join(launchPackages, "hc/bin/hc"));
+for (const binary of [privateWorker, nativeRoutes.tmux, rawHerdr, rawHc])
+  assert(binary.startsWith("/nix/store/"), "only immutable declared native tools");
+const privateRpc = join(root, "bin/pi-rpc"),
+  privateShim = join(root, "bin/pi-paseo-shim");
+const fullExtensions = await realpath(join(launchPackages, "extensions"));
+const claudeBridge = await realpath(join(launchPackages, "claude-bridge"));
+const runtimeBin = join(await realpath(join(launchPackages, "runtime")), "bin");
 const env = {
-  PATH: process.env.PATH,
+  PATH: runtimeBin,
   HOME: join(root, "home"),
   PASEO_HOME: join(root, "paseo"),
   XDG_CONFIG_HOME: join(root, "config"),
@@ -57,23 +75,39 @@ const env = {
   XDG_CACHE_HOME: join(root, "cache"),
   XDG_RUNTIME_DIR: join(root, "runtime"),
   TMPDIR: join(root, "tmp"),
-  DBUS_SESSION_BUS_ADDRESS:
-    process.env.DBUS_SESSION_BUS_ADDRESS ?? `unix:path=/run/user/${process.getuid()}/bus`,
+  DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${process.getuid()}/bus`,
   SHELL: "/bin/sh",
   TERM: "xterm-256color",
   HC_SESSION: `parity-${nonce}`,
   HC_SOCKET: join(root, "runtime/herdr-core/parity.sock"),
   HERDR_SOCKET_PATH: join(root, "config/herdr/sessions/parity/herdr.sock"),
   PI_CODING_AGENT_DIR: join(root, "agent"),
+  PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"),
   PI_TUI_WORKER_STATE_ROOT: join(root, "workers"),
-  PI_TUI_WORKER_LAUNCHER: pi,
+  PI_PRIVATE_ROOT: root,
+  PI_TUI_WORKER_LAUNCHER: privateWorker,
+  PASEO_HC_EXECUTABLE: nativeRoutes.hc,
+  PASEO_HERDR_EXECUTABLE: nativeRoutes.herdr,
   PI_TUI_WORKER_LAUNCH_MODE: "none",
   PS1: "PARITY_SHELL_READY> ",
   PASEO_TMUX_PANE_PROXY: tmuxProxy,
-  PI_PASEO_BRIDGE_FORCE: "1",
+  PI_PASEO_BRIDGE_DEFAULT_AUTO_CONNECT: "1",
+  PI_PASEO_BRIDGE_IMPORT_SESSIONS: "1",
+  PI_PASEO_BRIDGE_GENERATE_TITLES: "1",
+  PI_PASEO_BRIDGE_DEBUG: "0",
   PASEO_CLI: paseo,
-  PI_REAL_BIN: pi,
-  PASEO_TMUX_TOPOLOGY: "1",
+  PI_REAL_BIN: privateRpc,
+  PI_PASEO_ROOT_TUI_KIND: "unsafe",
+  PI_PASEO_TUI_BIN: privatePi,
+  PI_PASEO_UNSAFE_TUI_BIN: privatePi,
+  PI_PASEO_FORK_START_TIMEOUT_MS: "120000",
+  PASEO_TERMINAL_TOPOLOGY: "1",
+  CODEX_HOME: join(root, "codex"),
+  CLAUDE_CONFIG_DIR: join(root, "claude"),
+  GH_CONFIG_DIR: join(root, "gh"),
+  GLAB_CONFIG_DIR: join(root, "glab"),
+  TASKDATA: join(root, "taskwarrior"),
+  TASKRC: join(root, "taskrc"),
   TMUX_TMPDIR: join(root, "tmp"),
   PASEO_TMUX_SOCKETS: JSON.stringify([socket]),
   PASEO_TMUX_DEFAULT_SOCKET: socket,
@@ -94,6 +128,12 @@ for (const name of [
   "tmp",
   "agent",
   "workers",
+  "sessions",
+  "codex",
+  "claude",
+  "gh",
+  "glab",
+  "taskwarrior",
   "bin",
 ])
   await mkdir(join(root, name), { mode: 0o700 });
@@ -127,8 +167,7 @@ await writeFile(
     agents: {
       providers: {
         pi: {
-          command: [process.execPath, join(bridge, "shim/pi-paseo-shim.js")],
-          env: { PI_REAL_BIN: pi },
+          command: [privateShim],
         },
       },
     },
@@ -142,9 +181,14 @@ await writeFile(
 await writeFile(
   join(env.PI_CODING_AGENT_DIR, "settings.json"),
   JSON.stringify({
-    packages: [],
+    packages: [claudeBridge, bridge],
     defaultProvider: "harness-test",
     defaultModel: "mock",
+    defaultThinkingLevel: "off",
+    hideThinkingBlock: true,
+    showToolTiming: false,
+    showHardwareCursor: true,
+    theme: "light/dark",
     quietStartup: true,
   }),
 );
@@ -153,14 +197,9 @@ await writeFile(
   `#!/bin/sh\nexec '${process.execPath}' --preserve-symlinks --preserve-symlinks-main '${join(installed, "packages/cli/dist/index.js")}' "$@"\n`,
   { mode: 0o700 },
 );
-const tmux = execFileSync("which", ["tmux"], { encoding: "utf8" }).trim();
-await writeFile(
-  join(root, "bin/tmux"),
-  `#!/bin/sh\n[ "$1" != -u ] || shift\n[ "$1" = -S ] && [ "$2" = '${socket}' ] || { : > '${root}/forbidden-tmux'; echo 'fixture refuses non-private tmux' >&2; exit 64; }\nexec '${tmux}' -u "$@"\n`,
-  { mode: 0o700 },
-);
-env.PATH = `${root}/bin:${env.PATH}`;
-for (const name of [
+const envExecutable = await realpath(join(runtimeBin, "env"));
+env.PATH = `${root}/bin:${workerBin}:${runtimeBin}`;
+const privatePaths = [
   "HOME",
   "PASEO_HOME",
   "XDG_CONFIG_HOME",
@@ -169,26 +208,184 @@ for (const name of [
   "XDG_CACHE_HOME",
   "XDG_RUNTIME_DIR",
   "PI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_SESSION_DIR",
   "PI_TUI_WORKER_STATE_ROOT",
+  "PI_REAL_BIN",
+  "PASEO_HC_EXECUTABLE",
+  "PASEO_HERDR_EXECUTABLE",
+  "PASEO_CLI",
+  "PI_PASEO_TUI_BIN",
+  "PI_PASEO_UNSAFE_TUI_BIN",
+  "CODEX_HOME",
+  "CLAUDE_CONFIG_DIR",
+  "GH_CONFIG_DIR",
+  "GLAB_CONFIG_DIR",
+  "TASKDATA",
+  "TASKRC",
   "HC_SOCKET",
   "HERDR_SOCKET_PATH",
   "PASEO_TMUX_DEFAULT_SOCKET",
+];
+// This same boundary runs synchronously before every fixture spawn, including cleanup,
+// and in the PATH shims used by full-extension native commands.
+function assertPrivateBoundary(
+  environment,
+  privateRoot,
+  privatePort,
+  privateSocket,
+  statePaths,
+  immutableWorker,
+) {
+  assert.equal(environment.PI_PRIVATE_ROOT, privateRoot);
+  for (const name of statePaths) {
+    assert(
+      environment[name] && resolvePath(environment[name]).startsWith(`${privateRoot}/`),
+      `${name} must be private`,
+    );
+    if (existsSync(environment[name]))
+      assert(
+        realpathSync(environment[name]).startsWith(`${privateRoot}/`),
+        `${name} resolves outside private state`,
+      );
+  }
+  assert.equal(environment.HC_SOCKET, join(privateRoot, "runtime/herdr-core/parity.sock"));
+  assert.equal(
+    environment.HERDR_SOCKET_PATH,
+    join(privateRoot, "config/herdr/sessions/parity/herdr.sock"),
+  );
+  assert(Number.isInteger(privatePort) && privatePort > 0 && ![6767, 16767].includes(privatePort));
+  assert.equal(environment.PASEO_HOST, `127.0.0.1:${privatePort}`);
+  assert.equal(environment.PASEO_LISTEN, environment.PASEO_HOST);
+  assert.equal(environment.PASEO_TMUX_SOCKETS, JSON.stringify([privateSocket]));
+  assert.equal(environment.PASEO_TMUX_DEFAULT_SOCKET, privateSocket);
+  assert.equal(environment.PASEO_HERDR_SOCKETS, JSON.stringify([environment.HERDR_SOCKET_PATH]));
+  assert.notEqual(environment.HC_SESSION, "default");
+  assert(immutableWorker.startsWith("/nix/store/"));
+  assert.equal(environment.PI_TUI_WORKER_LAUNCHER, immutableWorker);
+}
+const checkBoundary = () =>
+  assertPrivateBoundary(env, root, port, socket, privatePaths, privateWorker);
+checkBoundary();
+// Match pi-unsafe.sh/pi-unsafe-linux.sh with guardUnsafeWithPermissionGate=false.
+// PI_AUTO_GOAL_WORKER_BIN is deliberately omitted: this E2E uses native workers, not AgentSH.
+const providerEntry = join(env.PI_CODING_AGENT_DIR, "extensions/parity-provider.ts");
+const launchGuard = join(root, "launch-guard.mjs");
+await writeFile(
+  launchGuard,
+  `import assert from 'node:assert/strict'; import { existsSync, readFileSync, realpathSync } from 'node:fs'; import { join, resolve as resolvePath } from 'node:path';
+${assertPrivateBoundary.toString()}
+const env=process.env; assertPrivateBoundary(env, ${JSON.stringify(root)}, ${port}, ${JSON.stringify(socket)}, ${JSON.stringify(privatePaths)}, ${JSON.stringify(privateWorker)});
+assert.equal(env.PASEO_TERMINAL_TOPOLOGY,'1'); assert.equal(env.PI_TUI_WORKER_LAUNCH_MODE,'none');
+for(const key of ['AGENTSH_SESSION_ID','AGENTSH_PERMISSION_GATE_SOCKET','PI_AGENTSH_ENABLE','PI_AUTO_GOAL_WORKER_BIN','OPENAI_API_KEY','OPENROUTER_API_KEY','ANTHROPIC_API_KEY','CLAUDE_CODE_OAUTH_TOKEN','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','GH_TOKEN','GITHUB_TOKEN']) assert(!env[key], key+' must not be inherited');
+for(const path of env.PATH.split(':')) assert(path.startsWith('/nix/store/')||path.startsWith(${JSON.stringify(`${root}/`)}),'non-private executable lookup');
+assert.equal(env.DBUS_SESSION_BUS_ADDRESS,${JSON.stringify(env.DBUS_SESSION_BUS_ADDRESS)});
+const auth=env.PI_CODING_AGENT_DIR+'/auth.json'; if(existsSync(auth)) { assert(realpathSync(auth).startsWith(${JSON.stringify(`${root}/`)})); assert.deepEqual(JSON.parse(readFileSync(auth,'utf8')),{},'no credentials copied (Pi may create an empty store)'); }
+const workflows=JSON.parse(readFileSync(env.PI_CODING_AGENT_DIR+'/defaults/workflows.json','utf8')); assert(workflows.goals.taskData.startsWith(${JSON.stringify(`${root}/`)}));
+`,
+);
+const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+const unsafeKeys = [
+  "PI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_SESSION_DIR",
+  "PI_TUI_WORKER_STATE_ROOT",
+  "PASEO_CLI",
+  "PASEO_HOST",
+  "PASEO_TERMINAL_TOPOLOGY",
+  "PI_PASEO_BRIDGE_DEFAULT_AUTO_CONNECT",
+  "PI_PASEO_BRIDGE_IMPORT_SESSIONS",
+  "PI_PASEO_BRIDGE_GENERATE_TITLES",
+  "PI_PASEO_BRIDGE_DEBUG",
+];
+const unsafeExports = unsafeKeys.map((key) => `export ${key}=${quote(env[key])}`).join("\n");
+// Shell builtins reject wrong endpoints before spawning even the Node guard.
+const boundaryShell = ["PI_PRIVATE_ROOT", "HC_SOCKET", "HERDR_SOCKET_PATH", "PASEO_HOST"]
+  .map(
+    (key) =>
+      `[ "\${${key}-}" = ${quote(env[key])} ] || { echo ${quote("fixture refuses foreign " + key)} >&2; exit 64; }`,
+  )
+  .join("\n");
+for (const [name, raw] of [
+  ["herdr", rawHerdr],
+  ["hc", rawHc],
 ])
-  assert(env[name].startsWith(`${root}/`), `${name} must be private`);
-assert.equal(env.PASEO_HOST, `127.0.0.1:${port}`);
-assert.equal(env.PASEO_TMUX_SOCKETS, JSON.stringify([socket]));
-assert.notEqual(env.HC_SESSION, "default");
+  await writeFile(
+    nativeRoutes[name],
+    `#!/bin/sh\nset -eu\n${boundaryShell}\nNODE_OPTIONS='' ${quote(process.execPath)} ${quote(launchGuard)}\nexec ${quote(raw)} "$@"\n`,
+    { mode: 0o700 },
+  );
+const writeLauncher = async (file, argv, exports = "") =>
+  writeFile(
+    file,
+    `#!/bin/sh\nset -eu\n${boundaryShell}\nNODE_OPTIONS='' ${quote(process.execPath)} ${quote(launchGuard)}\n${unsafeExports}\n${exports}\nexec ${argv.map(quote).join(" ")} "$@"\n`,
+    { mode: 0o700 },
+  );
+await writeLauncher(
+  privatePi,
+  [pi],
+  `export PI_TUI_WORKER_LAUNCHER=${quote(privateWorker)}\nexport PI_TUI_WORKER_LAUNCH_MODE=none`,
+);
+await writeLauncher(privateRpc, [
+  privatePi,
+  "--no-extensions",
+  "--extension",
+  join(fullExtensions, "permission-gate/index.ts"),
+  "--extension",
+  join(bridge, "extension/index.ts"),
+  "--extension",
+  claudeBridge,
+  "--extension",
+  providerEntry,
+]);
+await writeLauncher(
+  privateShim,
+  [process.execPath, join(bridge, "shim/pi-paseo-shim.js")],
+  `export PI_REAL_BIN=${quote(privateRpc)}\nexport PI_PASEO_ROOT_TUI_KIND=unsafe\nexport PI_PASEO_TUI_BIN=${quote(privatePi)}\nexport PI_PASEO_UNSAFE_TUI_BIN=${quote(privatePi)}\nexport PI_PASEO_FORK_START_TIMEOUT_MS=120000`,
+);
+await mkdir(join(env.PI_CODING_AGENT_DIR, "defaults"));
+for (const [name, settings] of Object.entries({
+  workflows: {
+    goal: {
+      continuationLimits: { automaticTurns: null, noProgressTurns: null },
+      experimental: { piAutoCoordinator: false },
+    },
+    goals: {
+      taskData: env.TASKDATA,
+      taskBinary: join(runtimeBin, "task"),
+      flockBinary: join(runtimeBin, "flock"),
+      nodeBinary: process.execPath,
+    },
+  },
+  "cache-hit-monitor": { visibleByDefault: false },
+  "slow-mode": { enabledByDefault: false },
+  "openai-fast-mode": { enabled: false },
+  sandbox: { classifierModel: "cheap" },
+  "session-search": { nodeBinary: process.execPath },
+}))
+  await writeFile(
+    join(env.PI_CODING_AGENT_DIR, "defaults", name + ".json"),
+    JSON.stringify(settings),
+  );
+await writeFile(
+  join(env.PI_CODING_AGENT_DIR, "model-tiers.json"),
+  JSON.stringify({ "harness-test": { cheap: "mock", expensive: "gpt-6.1-sol" } }),
+);
+await writeFile(env.TASKRC, `data.location=${env.TASKDATA}\nconfirmation=no\n`);
 for (const key of Object.keys(process.env)) delete process.env[key];
 Object.assign(process.env, env);
-const isolated = (file, args) => [
-  "-i",
-  ...Object.entries(env).map(([key, value]) => `${key}=${value}`),
-  file,
-  ...args,
-];
+const isolated = (file, args) => {
+  checkBoundary();
+  return [
+    "-i",
+    ...Object.entries(env).map(([key, value]) => `${key}=${value}`),
+    nativeRoutes[file] ?? file,
+    ...args,
+  ];
+};
+const spawnIsolated = (file, args, options) =>
+  spawn(envExecutable, isolated(file, args), { env: { PATH: runtimeBin }, ...options });
 const run = (file, args = []) =>
-  execFileSync("env", isolated(file, args), {
-    env: { PATH: env.PATH },
+  execFileSync(envExecutable, isolated(file, args), {
+    env: { PATH: runtimeBin },
     encoding: "utf8",
     timeout: 20000,
   });
@@ -242,8 +439,7 @@ async function changed(directory, check) {
   }
 }
 async function start(file, args, ready) {
-  const child = spawn("env", isolated(file, args), {
-    env: { PATH: env.PATH },
+  const child = spawnIsolated(file, args, {
     stdio: ["ignore", "pipe", "pipe"],
   });
   processes.push(child);
@@ -264,8 +460,9 @@ async function start(file, args, ready) {
   return child;
 }
 const cleanupErrors = [];
-let client, rootPane, failure, worker, jobs, job, callWorker, workers;
+let client, rootPane, failure, worker, jobs, job, callWorker, workers, nativeBackend;
 const startedAt = performance.now();
+const cpuStartedAt = process.cpuUsage();
 try {
   run("systemctl", ["--user", "is-system-running"]);
   await cp(producer, join(root, "producer"), {
@@ -293,6 +490,26 @@ try {
       .replace(
         "      const pauseBeforeOutcome =",
         `      if (source.includes("PARITY_ROOT") && !process.env.PI_TUI_WORKER_MANIFEST && !results.some((r: any) => r.toolName === "subagent")) content = [{ type: "toolCall", id: "parity-worker", name: "subagent", arguments: { task: "RUN_LOCAL_JOB", model: "harness-test/mock:off", background: true, displayName: "Parity worker", worktree: false, acceptance: ["Start the offline job"] } }];\n      const pauseBeforeOutcome =`,
+      )
+      .replace(
+        'yield { type: "start", partial: message };',
+        `const partial = { ...message, content: [] as any[] };
+          yield { type: "start", partial };
+          for (const [contentIndex, block] of message.content.entries()) {
+            if (block.type === "text") {
+              partial.content.push({ type: "text", text: "" });
+              yield { type: "text_start", contentIndex, partial };
+              partial.content[contentIndex].text = block.text;
+              yield { type: "text_delta", contentIndex, delta: block.text, partial };
+              yield { type: "text_end", contentIndex, content: block.text, partial };
+            } else {
+              partial.content.push({ ...block, arguments: {} });
+              yield { type: "toolcall_start", contentIndex, partial };
+              partial.content[contentIndex] = block;
+              yield { type: "toolcall_delta", contentIndex, delta: JSON.stringify(block.arguments), partial };
+              yield { type: "toolcall_end", contentIndex, toolCall: block, partial };
+            }
+          }`,
       )
       .replace(
         'setTimeout(resolve, source.includes("WAIT_FOR_PARENT") ? 8000 : 1000)',
@@ -323,33 +540,33 @@ try {
       "terminal/topology.ts",
     ].map((file) => join(root, "producer", file)),
   ]);
-  const entry = async (name, imports, extra = "") => {
-    const file = join(root, `${name}.ts`);
-    await writeFile(
-      file,
-      imports.map((source, i) => `import e${i} from ${JSON.stringify(source)};`).join("\n") +
-        `\nimport { writeFile } from 'node:fs/promises';\nexport default async(pi)=>{${imports.map((_, i) => `await e${i}(pi);`).join("")}${extra}}`,
-    );
-    return file;
-  };
-  const common = [
-    "subagent/tui-worker-test-provider.js",
-    "background-job/index.js",
-    "subagent/index.js",
-  ].map((file) => join(root, "producer", file));
-  const workerEntry = await entry("worker", [
-    ...common,
-    join(root, "producer/subagent/tui-worker-extension.js"),
-    join(bridge, "extension/index.ts"),
-  ]);
   await mkdir(join(env.PI_CODING_AGENT_DIR, "extensions"));
-  await symlink(workerEntry, join(env.PI_CODING_AGENT_DIR, "extensions/index.ts"));
-  const rootSession = join(root, "root.jsonl");
-  const rootEntry = await entry(
-    "root",
-    [...common, join(bridge, "extension/index.ts")],
-    `pi.on('session_start',()=>pi.setSessionName('Parity root')); pi.on('resources_discover',async()=>writeFile(${JSON.stringify(join(root, "root-ready"))},'ready'));`,
+  await symlink(
+    join(fullExtensions, "index.ts"),
+    join(env.PI_CODING_AGENT_DIR, "extensions/index.ts"),
   );
+  await symlink(launchPackages, join(env.PI_CODING_AGENT_DIR, "deploy-generation"));
+  await mkdir(join(env.PI_CODING_AGENT_DIR, "skills"));
+  for (const name of ["github-repo-search", "remindctl"])
+    await symlink(
+      join(fullExtensions, "skills", name),
+      join(env.PI_CODING_AGENT_DIR, "skills", name),
+    );
+  await symlink(
+    join(launchPackages, "forge-skill"),
+    join(env.PI_CODING_AGENT_DIR, "skills/forge-pr"),
+  );
+  await writeFile(
+    providerEntry,
+    `import provider from ${JSON.stringify(join(root, "producer/subagent/tui-worker-test-provider.js"))};
+import { writeFile } from 'node:fs/promises';
+export default async (pi) => {
+  await provider(pi); let rootTui = false;
+  pi.on('session_start', (_event, ctx) => { rootTui = ctx.hasUI && !process.env.PI_TUI_WORKER_MANIFEST; if(rootTui) pi.setSessionName('Parity root'); });
+  pi.on('resources_discover', async () => { if(rootTui) await writeFile(${JSON.stringify(join(root, "root-ready"))},'ready'); });
+}`,
+  );
+  const rootSession = join(root, "root.jsonl");
   const daemonReady = changed(env.PASEO_HOME, async () => {
     try {
       return (
@@ -361,8 +578,7 @@ try {
       throw error;
     }
   });
-  const daemon = spawn("env", isolated(paseo, ["daemon", "run", "--home", env.PASEO_HOME]), {
-    env: { PATH: env.PATH },
+  const daemon = spawnIsolated(paseo, ["daemon", "run", "--home", env.PASEO_HOME], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   processes.push(daemon);
@@ -410,6 +626,26 @@ try {
       unsubscribe?.();
     }
   }
+  async function waitWorkspaceName(id, name) {
+    let unsubscribe;
+    try {
+      return await within(
+        new Promise((resolve, reject) => {
+          const inspect = (workspace) => {
+            if (workspace?.id === id && workspace.name === name) resolve(workspace);
+          };
+          unsubscribe = client.subscribe((event) => {
+            if (event.type === "workspace_update" && event.payload.kind === "upsert")
+              inspect(event.payload.workspace);
+          });
+          client.findWorkspace(id).then(inspect, reject);
+        }),
+        `Workspace ${id} did not show ${name}`,
+      );
+    } finally {
+      unsubscribe?.();
+    }
+  }
   async function waitTerminals(matches) {
     const subscription = client.observeTerminals({});
     let unsubscribe;
@@ -441,15 +677,7 @@ try {
       throw error;
     }
   });
-  const argv = [
-    pi,
-    "--session",
-    rootSession,
-    "--no-extensions",
-    "--extension",
-    rootEntry,
-    "PRIVATE_ROOT_READY",
-  ];
+  const argv = [privatePi, "--session", rootSession, "PRIVATE_ROOT_READY"];
   if (backend === "herdr") {
     run("hc", ["server", "start"]);
     await start("herdr", ["--session", "parity", "server"], /api socket:/);
@@ -474,7 +702,6 @@ try {
       "--timeout",
       "10000",
     ]);
-    const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
     run("herdr", [
       "pane",
       "run",
@@ -599,10 +826,10 @@ try {
     ids.every((id) => rows.some((row) => row.id === id)),
   );
   const { HerdrTopologyBackend, TmuxTopologyBackend } = await load("terminal/topology.js");
-  const nativeBackend =
+  nativeBackend =
     backend === "herdr"
-      ? new HerdrTopologyBackend({ hcExecutable: await realpath(run("which", ["hc"]).trim()) })
-      : new TmuxTopologyBackend("tmux", { utf8: true, maxBuffer: 16 * 1024 * 1024 });
+      ? new HerdrTopologyBackend({ hcExecutable: nativeRoutes.hc })
+      : new TmuxTopologyBackend(nativeRoutes.tmux, { utf8: true, maxBuffer: 16 * 1024 * 1024 });
   const nativeSocket = backend === "herdr" ? env.HERDR_SOCKET_PATH : socket;
   const nativeBefore = await nativeBackend.snapshot(nativeSocket);
   await writeFile(join(root, "native-before.json"), JSON.stringify(nativeBefore, null, 2));
@@ -681,24 +908,65 @@ try {
       await writeFile(join(root, `${terminalId}-attach.txt`), output);
     }
   }
-  for (const id of ids.slice(0, 2))
-    await attach(id, "PRIVATE_ATTACH_INPUT\r", "ACK_PRIVATE_ATTACH_INPUT");
+  for (const [agent, id] of [
+    [rootAgent, ids[0]],
+    [workerAgent, ids[1]],
+  ]) {
+    let completed,
+      sawAck = false;
+    const chatDone = new Promise((resolve) => {
+      completed = resolve;
+    });
+    const chat = client.subscribeAgentTimeline(agent.id, (message) => {
+      sawAck ||= JSON.stringify(message).includes("ACK_PRIVATE_ATTACH_INPUT");
+      if (
+        message.type === "agent_stream" &&
+        message.payload.event.type === "turn_completed" &&
+        sawAck
+      )
+        completed();
+    });
+    try {
+      await chat.ready;
+      await attach(id, "PRIVATE_ATTACH_INPUT\r", "ACK_PRIVATE_ATTACH_INPUT");
+      await within(chatDone, `Chat ${agent.id} did not finish its terminal-input turn`);
+      const timeline = await client.fetchAgentTimeline(agent.id);
+      assert.match(JSON.stringify(timeline), /PRIVATE_ATTACH_INPUT/);
+      assert.match(JSON.stringify(timeline), /ACK_PRIVATE_ATTACH_INPUT/);
+    } finally {
+      await chat.release();
+    }
+  }
   // Background jobs retain their normal read-only output follower on both backends.
   await attach(ids[2], "", "child-job-marker");
-  for (const agent of [rootAgent, workerAgent]) {
-    const timeline = await client.fetchAgentTimeline(agent.id);
-    assert.match(JSON.stringify(timeline), /PRIVATE_ATTACH_INPUT/);
-    assert.match(JSON.stringify(timeline), /ACK_PRIVATE_ATTACH_INPUT/);
-  }
   assert.equal(await workerRunning(worker), true);
   assert.equal((await jobs.get(job)).status, "running");
-  await client.setWorkspaceTitle(rootAgent.workspaceId, "Parity renamed");
-  assert.equal((await client.findWorkspace(rootAgent.workspaceId)).title, "Parity renamed");
+  const rootNative = nativeBefore.panes.find((pane) => pane.id === rootPane);
+  assert.match(rootNative.title, /Parity root/);
   assert.equal(
+    nativeBefore.panes.find((pane) => pane.id === nativeIds[1]).containerName,
+    "parity-worker",
+  );
+  await client.fetchWorkspaces({ filter: { includeBackground: true }, subscribe: {} });
+  const renameNative = (title) =>
+    nativeBackend.setTitle(nativeSocket, { kind: "container", id: rootNative.containerId }, title);
+  const nativeName = async () =>
     (await nativeBackend.snapshot(nativeSocket)).panes.find((pane) => pane.id === rootPane)
-      .containerName,
+      .containerName;
+  assert.equal(
+    (await waitWorkspaceName(rootAgent.workspaceId, "Parity root")).title,
+    "Parity root",
+  );
+  await renameNative("Parity pinned");
+  assert.equal(await nativeName(), "Parity pinned");
+  assert.equal((await client.findWorkspace(rootAgent.workspaceId)).name, "Parity root");
+  await client.setWorkspaceTitle(rootAgent.workspaceId, null);
+  await renameNative("Parity renamed");
+  assert.equal(
+    (await waitWorkspaceName(rootAgent.workspaceId, "Parity renamed")).name,
     "Parity renamed",
   );
+  assert.equal(await nativeName(), "Parity renamed");
   assert.equal((await client.killTerminal(ids[1])).success, true);
   assert.equal(await workerRunning(worker), false);
   worker = undefined;
@@ -738,7 +1006,7 @@ try {
     job,
     terminals: ids,
     elapsedMs: Math.round(performance.now() - startedAt),
-    cpu: process.cpuUsage(),
+    cpu: process.cpuUsage(cpuStartedAt),
   };
   await writeFile(join(root, "result.json"), JSON.stringify(result, null, 2));
   console.log(`PASS parity ${JSON.stringify(result)}`);
@@ -764,7 +1032,8 @@ try {
     try {
       run(file, args);
     } catch (error) {
-      cleanupErrors.push(error);
+      if (file !== "tmux" || !nativeBackend?.isMissingServerError(error, socket))
+        cleanupErrors.push(error);
     }
   }
   for (const child of processes) child.kill("SIGTERM");
