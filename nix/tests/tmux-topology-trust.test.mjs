@@ -20,14 +20,15 @@ const source = (await fs.readFile(new URL("./tmux-topology.ts", import.meta.url)
     /from "(\.\.?\/[^"]+\.js)"/g,
     (_, file) => `from ${JSON.stringify(pathToFileURL(path.join(server, file)).href)}`,
   );
-const { TmuxTopology, topologyId } = await import(
+const { TmuxTopology } = await import(
   process.env.PASEO_TOPOLOGY_COMPILED === "1"
     ? pathToFileURL(path.join(server, "tmux-topology.js")).href
     : `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source, { mode: "transform" })).toString("base64")}`
 );
-const { TmuxTopologyBackend } = await import(
+const { TmuxTopologyBackend, terminalTopologyId } = await import(
   pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/topology.js")).href
 );
+const topologyId = (kind, ...parts) => terminalTopologyId(kind, "tmux", ...parts);
 const {
   assertWorkspaceAutomationAllowedForWorkspace: allowed,
   clearWorkspaceAutomationBlock: approve,

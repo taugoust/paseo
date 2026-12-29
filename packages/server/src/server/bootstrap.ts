@@ -1278,6 +1278,8 @@ async function assemblePaseoDaemon({
     },
     archiveAgent: (agentId, workspaceId) =>
       agentManager.archiveMissingTmuxAgent(agentId, workspaceId),
+    archiveAgentOwner: (agentId) =>
+      archiveAgentCommand({ agentManager, agentStorage, logger }, agentId),
   });
   await workspaceLabelService.initialize();
   logger.info({ elapsed: elapsed() }, "Workspace registries bootstrapped");

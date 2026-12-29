@@ -85,6 +85,7 @@ test(
       archiveAgent: async (id) => {
         archived.push(id);
       },
+      archiveAgentOwner: async () => assert.fail("no owner is archived by a close here"),
     });
     try {
       const [pane, pid] = (
@@ -120,27 +121,39 @@ test(
         ...idle,
       );
       await tmux("link-window", "-s", window, "-t", "second:");
-      await tmux("set-option", "-p", "-t", pane, "@paseo_agent_id", "pi-close-probe");
-      await tmux("set-option", "-p", "-t", pane, "@paseo_pi_agent_pid", pid);
-      const identity = await readPiProcessIdentity(pid);
-      await tmux(
-        "set-option",
-        "-p",
-        "-t",
-        pane,
-        "@paseo_pi_agent_start_token",
-        identity.startToken,
+      // The bridge's private runtime record names the Pi's exact pane.
+      const runtimes = path.join(process.env.HOME, ".pi/paseo-bridge/runtimes");
+      await fs.mkdir(runtimes, { recursive: true, mode: 0o700 });
+      const serverPid = await tmux("display-message", "-p", "#{pid}");
+      const start = (await readPiProcessIdentity(serverPid)).startToken.split(":").at(-1);
+      await fs.writeFile(
+        path.join(runtimes, "probe.json"),
+        JSON.stringify({
+          agentId: "pi-close-probe",
+          pid: Number(pid),
+          processStartToken: (await readPiProcessIdentity(pid)).startToken,
+          presentation: {
+            backend: "tmux",
+            socketPath: await fs.realpath(socket),
+            serverPid: Number(serverPid),
+            serverStartToken: `linux-proc:${start}`,
+            paneId: pane,
+          },
+        }),
+        { mode: 0o600 },
       );
       const observed = await readSnapshot(socket);
       assert.ok(
         observed.panes.some((p) => p.agentId === "pi-close-probe"),
-        "C-locale snapshot lost the verified Pi owner",
+        "C-locale snapshot lost the registered Pi owner",
       );
       await topology.start();
       assert.ok(topology.placements.size > 0, warnings.join("\n"));
-      assert.equal(await topology.closeAgent("pi-close-probe"), true, warnings.join("\n"));
+      // A registered Pi ends through the bridge's archive hook, never a pane kill here.
+      assert.equal(await topology.closeAgent("pi-close-probe"), false, warnings.join("\n"));
+      await tmux("kill-pane", "-t", pane);
+      await topology.reconcile();
       assert.deepEqual(archived, ["pi-close-probe"]);
-      assert.ok(!(await tmux("list-panes", "-a", "-F", "#{pane_id}")).split("\n").includes(pane));
       const target = [...topology.placements.values()].find((p) => p.tmuxWindowId === window);
       assert.equal(await topology.closeWorkspace(target.workspaceId), true);
       assert.ok(

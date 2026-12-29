@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
-import { decodeTmuxLaunchCommand } from "@taugoust/pi-terminal/tmux";
-import { presentationTerminalId } from "@taugoust/pi-terminal/presentation";
 import {
   TmuxTopologyBackend,
   HerdrTopologyBackend,
@@ -11,18 +9,15 @@ import {
   topologyKinds,
   type TopologyKind,
   type TopologyPane,
-  type TopologySnapshot,
 } from "@taugoust/pi-terminal/topology";
 import {
-  readPrivateRecord,
   readManagedPanes,
   readLiveRuntimes,
-  type ManagedPane,
+  runtimeDirectory,
 } from "./managed-terminal-records.js";
 import { findExecutableWithoutProbing } from "../executable-resolution/executable-resolution.js";
 import { isTopologyId } from "./terminal-topology-id.js";
 export { isTopologyId } from "./terminal-topology-id.js";
-export { decodeTmuxLaunchCommand } from "@taugoust/pi-terminal/tmux";
 import path from "node:path";
 import { homedir } from "node:os";
 import type {
@@ -83,8 +78,6 @@ export interface Pane {
   backgroundJobName?: string;
   managedLaunch?: boolean;
   dead?: boolean;
-  /** A hosted terminal shown at its last recorded viewer placement, without a viewer pane. */
-  detached?: boolean;
   observation: TopologyPane;
 }
 export interface Snapshot {
@@ -123,9 +116,8 @@ interface Options {
   associateAgent?: (agentId: string, workspaceId: string) => Promise<void>;
   isBackgroundAgent?: (agentId: string) => Promise<boolean>;
   archiveAgent?: (agentId: string, workspaceId: string) => Promise<boolean | void>;
-}
-export function topologyId(kind: string, ...parts: string[]): string {
-  return terminalTopologyId(kind, "tmux", ...parts);
+  /** Archives an agent through the lifecycle command, as a client archive does. */
+  archiveAgentOwner: (agentId: string) => Promise<unknown>;
 }
 function topologyKindOf(id: string): string {
   return id.split("_")[1]!;
@@ -226,310 +218,54 @@ export async function claimAgentArchive(
     }
   };
 }
-export async function classifyPaneOwner(
-  input: { command: string; pid?: string; startToken?: string; agentId?: string },
+/** Infrastructure tags hide staging roots and panes. Ownership comes from private records. */
+const infrastructureTags = ["@pi_infrastructure", "@paseo_infrastructure"];
+const tagged = (tags: Record<string, string>) =>
+  infrastructureTags.some((tag) => tags[tag] === "1");
+export async function readSnapshot(
+  socket: string,
+  backend: TerminalTopologyBackend = new TmuxTopologyBackend(),
   readOwner: ReadPiOwner = readPiProcessIdentity,
-): Promise<{ agent: boolean; agentId?: string }> {
-  if (
-    input.pid &&
-    /^[1-9]\d*$/.test(input.pid) &&
-    Number.isSafeInteger(Number(input.pid)) &&
-    /^[a-f0-9-]+:\d+$/.test(input.startToken ?? "")
-  ) {
-    const owner = await readOwner(input.pid);
-    if (owner && owner.startToken === input.startToken && !["Z", "X", "x"].includes(owner.state)) {
-      return { agent: true, agentId: input.agentId || undefined };
-    }
-  }
-  // An ID alone (or a reused PID) is never evidence of ownership. Recognize
-  // legacy Pi foreground commands conservatively, but do not attach stale IDs.
-  return { agent: /^(pi|pi-unsafe|pi-supervised)$/.test(input.command), agentId: undefined };
-}
-/** Presentation evidence only, never authority to signal or reap a job. */
-export async function classifyBackgroundJobPane(
-  input: { jobId?: string; pid?: string; startToken?: string; dead?: boolean },
-  readOwner: ReadPiOwner = readPiProcessIdentity,
-): Promise<boolean> {
-  const token = /^linux-proc:([0-9]+)$/.exec(input.startToken ?? "");
-  if (!/^job-[0-9a-f]{24}$/.test(input.jobId ?? "") || !token) return false;
-  if (input.dead) return true; // tmux's retained dead pane cannot become a different live process.
-  if (!/^[1-9][0-9]*$/.test(input.pid ?? "") || !Number.isSafeInteger(Number(input.pid)))
-    return false;
-  const owner = await readOwner(input.pid!);
-  return (
-    !!owner && owner.startToken.endsWith(`:${token[1]}`) && !["Z", "X", "x"].includes(owner.state)
-  );
-}
-function backgroundJobName(pane: TopologyPane, record: ManagedPane | undefined): string {
-  if (record?.jobName) return record.jobName;
-  const isJobId = (value: string) => /^job-[a-f0-9]{24}$/.test(value.trim());
-  const tagged = pane.tags["@pi_background_job_name"] ?? "";
-  if (tagged.trim() && !isJobId(tagged)) return tagged.trim();
-  if (pane.title.trim() && !isJobId(pane.title)) return pane.title.trim();
-  return "Background job";
-}
-async function classifyPane(
-  snapshot: TopologySnapshot,
-  pane: TopologyPane,
-  record: ManagedPane | undefined,
-  readOwner: ReadPiOwner,
-): Promise<{ pane: Pane; staged: boolean }> {
-  const { tags } = pane;
-  const dead = pane.exited === true || (!!pane.hosted && pane.hosted.terminal.state !== "live");
-  const launchPane = {
-    startCommand: pane.command ?? "",
-    socket: snapshot.socket,
-    serverId: snapshot.serverId,
-    paneId: pane.id,
-    panePid: pane.processId,
-    dead,
-  };
-  const owner =
-    record && record.jobName === undefined
-      ? { agent: true, ...(record.agentId ? { agentId: record.agentId } : {}) }
-      : await classifyPaneOwner(
-          {
-            command: pane.currentCommand,
-            pid: tags["@paseo_pi_agent_pid"],
-            agentId: tags["@paseo_agent_id"],
-            startToken: tags["@paseo_pi_agent_start_token"],
-          },
-          readOwner,
-        );
-  const backgroundJob =
-    record?.jobName !== undefined ||
-    (await classifyBackgroundJobLaunch(launchPane, readOwner)) ||
-    (await classifyBackgroundJobPane(
-      {
-        jobId: tags["@pi_background_job_id"],
-        pid: pane.processId,
-        startToken: tags["@pi_background_job_start_token"],
-        dead,
-      },
-      readOwner,
-    ));
-  const launch = await classifyManagedLaunch(launchPane, readOwner);
-  return {
-    staged: launch === "foreground-staged",
-    pane: {
+): Promise<Snapshot> {
+  const observed = await backend.snapshot(socket, { tags: infrastructureTags });
+  const ids = observed.panes.map((pane) => topologyPaneId(observed, pane));
+  const classes = await readManagedPanes(new Set(ids), readOwner);
+  const panes = observed.panes.map((pane, index): Pane => {
+    const record = classes.get(ids[index]!);
+    // A Pi without a bridge record yet stays protected from reuse as a plain shell.
+    const agent = record
+      ? record.jobName === undefined
+      : /^(pi|pi-unsafe|pi-supervised)$/.test(pane.currentCommand);
+    return {
       sessionId: pane.sessionId,
       windowId: pane.containerId,
       windowName: pane.containerName,
       id: pane.id,
       cwd: pane.cwd,
       command: pane.currentCommand,
-      infrastructure:
-        tags["@pi_infrastructure"] === "1" ||
-        tags["@paseo_infrastructure"] === "1" ||
-        launch === "foreground-staged",
-      dead,
+      infrastructure: tagged(pane.tags),
+      dead: pane.exited === true || (!!pane.hosted && pane.hosted.terminal.state !== "live"),
       observation: pane,
-      ...owner,
-      backgroundJob,
-      managedLaunch: record?.managed === true || launch === "background",
-      ...(backgroundJob ? { backgroundJobName: backgroundJobName(pane, record) } : {}),
-    },
-  };
-}
-const snapshotTags = [
-  "@pi_infrastructure",
-  "@paseo_infrastructure",
-  "@paseo_pi_agent_pid",
-  "@paseo_agent_id",
-  "@paseo_pi_agent_start_token",
-  "@pi_background_job_id",
-  "@pi_background_job_name",
-  "@pi_background_job_start_token",
-];
-export async function readSnapshot(
-  socket: string,
-  backend: TerminalTopologyBackend = new TmuxTopologyBackend(),
-  readOwner: ReadPiOwner = readPiProcessIdentity,
-): Promise<Snapshot> {
-  const observed = await backend.snapshot(socket, { tags: snapshotTags });
-  const { serverId } = observed;
-  socket = observed.socket;
-  const ownerReads = new Map<string, Promise<PiProcessIdentity | undefined>>();
-  const cachedOwner: ReadPiOwner = (ownerPid) => {
-    let value = ownerReads.get(ownerPid);
-    if (!value) {
-      value = readOwner(ownerPid);
-      ownerReads.set(ownerPid, value);
-    }
-    return value;
-  };
-  const { classes, detached } = await readManagedPanes(observed, cachedOwner);
+      agent,
+      ...(record?.agentId ? { agentId: record.agentId } : {}),
+      backgroundJob: record?.jobName !== undefined,
+      managedLaunch: record?.managed === true,
+      ...(record?.jobName ? { backgroundJobName: record.jobName } : {}),
+    };
+  });
   const sessions = observed.sessions.map((root) => ({
     id: root.id,
     name: root.name,
     cwd: root.cwd,
-    infrastructure:
-      root.tags["@pi_infrastructure"] === "1" || root.tags["@paseo_infrastructure"] === "1",
+    infrastructure: tagged(root.tags),
   }));
-  const stagedSessions = new Set<string>();
-  const panes = await Promise.all(
-    observed.panes.map(async (pane) => {
-      const classified = await classifyPane(
-        observed,
-        pane,
-        classes.get(topologyPaneId(observed, pane)),
-        cachedOwner,
-      );
-      if (classified.staged) stagedSessions.add(pane.sessionId);
-      return { ...classified.pane, ...(detached.has(pane) ? { detached: true } : {}) };
-    }),
-  );
-  // A staged session can be observed before its post-create infrastructure option.
-  for (const session of sessions) {
-    const members = panes.filter((pane) => pane.sessionId === session.id);
-    if (stagedSessions.has(session.id) && members.every((pane) => pane.infrastructure))
-      session.infrastructure = true;
-  }
-  return { backend: observed.backend, socket, serverId, sessions, panes };
-}
-async function isLiveLaunchOwner(
-  pid: string,
-  token: unknown,
-  readOwner: ReadPiOwner,
-): Promise<boolean> {
-  if (!/^\d+$/.test(pid)) return false;
-  const owner = await readOwner(pid);
-  return (
-    !!owner &&
-    !["Z", "X"].includes(owner.state) &&
-    `${pid}:${owner.startToken.split(":").at(-1)}` === token
-  );
-}
-
-function matchesManagedLaunch(
-  manifest: {
-    runtimeId?: unknown;
-    childId?: unknown;
-    placement?: { ownershipNonce?: unknown; paneId?: unknown };
-    panePid?: unknown;
-  },
-  intent: { runtimeId?: unknown; childId?: unknown; nonce?: unknown },
-  pane: { paneId: string; panePid: string },
-): boolean {
-  return (
-    manifest.runtimeId === intent.runtimeId &&
-    manifest.childId === intent.childId &&
-    manifest.placement?.ownershipNonce === intent.nonce &&
-    manifest.placement?.paneId === pane.paneId &&
-    String(manifest.panePid) === pane.panePid
-  );
-}
-
-const readManagedLaunchRecord = readPrivateRecord;
-
-/** Pre-import topology evidence only. Notification ownership still requires the
- * bridge's agent-bound runtime record. The nonce is captured with pane creation;
- * a live launcher covers the gate before its committed manifest exists. */
-export async function classifyManagedLaunch(
-  pane: {
-    startCommand: string;
-    socket: string;
-    serverId: string;
-    paneId: string;
-    panePid: string;
-    dead: boolean;
-  },
-  readOwner: ReadPiOwner = readPiProcessIdentity,
-): Promise<"background" | "foreground-staged" | undefined> {
-  const match = /^"?PASEO_MANAGED_LAUNCH=([A-Za-z0-9_-]+)\.([a-f0-9]{64}); /.exec(
-    pane.startCommand,
-  );
-  if (!match) return undefined;
-  try {
-    const file = Buffer.from(match[1]!, "base64url").toString("utf8");
-    if (!path.isAbsolute(file) || path.basename(file) !== "launch-intent.json") return undefined;
-    const intent = await readManagedLaunchRecord(file);
-    if (
-      typeof intent.command !== "string" ||
-      decodeTmuxLaunchCommand(pane.startCommand) !== intent.command
-    )
-      return undefined;
-    if (
-      intent.schemaVersion !== 1 ||
-      intent.nonce !== match[2] ||
-      (await fs.realpath(intent.socketPath)) !== pane.socket ||
-      intent.serverEpoch !== pane.serverId.split(":").slice(0, 2).join(":")
-    )
-      return undefined;
-    const live = (pid: string, token: unknown) => isLiveLaunchOwner(pid, token, readOwner);
-    let presentation = intent.presentation;
-    const manifest = await readManagedLaunchRecord(
-      path.join(path.dirname(file), "manifest.json"),
-    ).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-      return undefined;
-    });
-    if (manifest) {
-      const matches = matchesManagedLaunch(manifest, intent, pane);
-      if (!matches || (!pane.dead && !(await live(pane.panePid, manifest.paneProcessToken))))
-        return undefined;
-      presentation = manifest.presentation;
-    } else if (pane.dead || !(await live(String(intent.ownerPid), intent.ownerToken)))
-      return undefined;
-    return presentation === "background" || presentation === "foreground-staged"
-      ? presentation
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-/** Creation-time presentation evidence. Adopted panes have no launch intent and
- * continue to require the established job flag plus process identity. */
-export async function classifyBackgroundJobLaunch(
-  pane: {
-    startCommand: string;
-    socket: string;
-    serverId: string;
-    paneId: string;
-    panePid: string;
-    dead: boolean;
-  },
-  readOwner: ReadPiOwner = readPiProcessIdentity,
-): Promise<boolean> {
-  const match = /^"?PASEO_BACKGROUND_JOB_LAUNCH=([A-Za-z0-9_-]+)\.([a-f0-9]{64}) /.exec(
-    pane.startCommand,
-  );
-  if (!match) return false;
-  try {
-    const file = Buffer.from(match[1]!, "base64url").toString("utf8");
-    if (!path.isAbsolute(file) || path.basename(file) !== "launch-intent.json") return false;
-    const intent = await readManagedLaunchRecord(file);
-    if (
-      intent.schemaVersion !== 1 ||
-      intent.nonce !== match[2] ||
-      !/^job-[0-9a-f]{24}$/.test(intent.jobId ?? "") ||
-      typeof intent.command !== "string" ||
-      decodeTmuxLaunchCommand(pane.startCommand) !== intent.command ||
-      (await fs.realpath(intent.socketPath)) !== pane.socket ||
-      intent.serverEpoch !== pane.serverId.split(":").slice(0, 2).join(":")
-    )
-      return false;
-    if (intent.paneId !== undefined) {
-      return (
-        intent.paneId === pane.paneId &&
-        (pane.dead || String(intent.panePid) === pane.panePid) &&
-        (await classifyBackgroundJobPane(
-          {
-            jobId: intent.jobId,
-            pid: pane.panePid,
-            startToken: intent.paneStartToken,
-            dead: pane.dead,
-          },
-          readOwner,
-        ))
-      );
-    }
-    return (
-      !pane.dead && (await isLiveLaunchOwner(String(intent.ownerPid), intent.ownerToken, readOwner))
-    );
-  } catch {
-    return false;
-  }
+  return {
+    backend: observed.backend,
+    socket: observed.socket,
+    serverId: observed.serverId,
+    sessions,
+    panes,
+  };
 }
 type ProjectedWindow = ReturnType<typeof projectSnapshot>["windows"][number];
 
@@ -616,10 +352,10 @@ export function getTmuxTopology(): TmuxTopology | undefined {
 export class TmuxTopology {
   readonly placements = new Map<string, Placement>();
   private projects = new Map<string, { socket: string; serverId: string; sessionId: string }>();
-  // `pane` is absent for a detached hosted terminal; `agentId` marks a Pi owner's terminal.
+  // `agentId` marks a Pi owner's terminal.
   private paneTerminals = new Map<
     string,
-    { socket: string; pane?: string; terminalId: string; workspaceId: string; agentId?: string }
+    { socket: string; pane: string; terminalId: string; workspaceId: string; agentId?: string }
   >();
   private paneAgents = new Map<string, AgentPane>();
   // Successful successor retirements are close receipts, not live pane ownership.
@@ -667,7 +403,23 @@ export class TmuxTopology {
     if (this.options.snapshot) return this.options.snapshot(socket);
     return readSnapshot(socket, this.backendFor(socket));
   }
-  // A detached or moved viewer leaves its Pi running. Its owner keeps the agent.
+  // The bridge retires a runtime record when its Pi shuts down. Waits for each owner's.
+  private async ownersRetired(owners: Set<string>): Promise<void> {
+    const directory = runtimeDirectory();
+    const events = fs.watch(directory, { signal: AbortSignal.timeout(30_000) });
+    const retired = async () =>
+      !(await readLiveRuntimes(readPiProcessIdentity)).some((record) =>
+        owners.has(String(record.agentId)),
+      );
+    try {
+      if (await retired()) return;
+      for await (const _ of events) if (await retired()) return;
+    } catch (error) {
+      if ((error as Error).name !== "AbortError") throw error;
+    }
+    throw new Error("Pi owners did not shut down; nothing was closed");
+  }
+  // A closed or moved viewer can leave its Pi running. Its owner keeps the agent.
   private async liveRuntime(agentId: string) {
     return (await readLiveRuntimes(readPiProcessIdentity)).find(
       (record) => record.agentId === agentId,
@@ -1022,10 +774,10 @@ export class TmuxTopology {
         await this.attachPane(placement, pane.observation, key, cwd, displayName);
       this.paneTerminals.set(key, {
         socket: snapshot.socket,
-        ...(pane.detached ? {} : { pane: pane.id }),
+        pane: pane.id,
         terminalId: key,
         workspaceId: window.workspaceId,
-        ...(pane.agent ? { agentId: pane.agentId ?? "" } : {}),
+        ...(pane.agentId ? { agentId: pane.agentId } : {}),
       });
     }
   }
@@ -1589,7 +1341,6 @@ export class TmuxTopology {
       candidates,
       receipt,
       snapshot,
-      server.socket,
     );
   }
   private async archiveAgentAfterServerExit(
@@ -1611,59 +1362,79 @@ export class TmuxTopology {
     candidates: AgentPane[],
     receipt: AgentPane | undefined,
     snapshot: Snapshot,
-    socket: string,
   ): Promise<boolean> {
-    const owned = snapshot.panes.filter((pane) => pane.agent && pane.agentId === agentId);
-    const runtime = owned.length ? await this.liveRuntime(agentId) : undefined;
     // The bridge's archive hook ends a registered Pi normally and closes its leftover pane.
-    if (
-      runtime &&
-      owned.every(
-        (pane) =>
-          presentationTerminalId(runtime.presentation) === paneKey(snapshot, pane.observation),
-      )
-    )
-      return false;
-    const panes = new Set(owned.filter((pane) => !pane.detached).map((pane) => pane.id));
+    if (snapshot.panes.some((pane) => pane.agent && pane.agentId === agentId)) return false;
     // Only an unactivated history snapshot with no recorded or live pane
     // owner may use ordinary archival. Never bypass stale-owner protection.
-    if (
-      panes.size === 0 &&
-      (await this.retireMissingAgentPane(workspaceId, historyOnly, candidates, receipt, snapshot))
-    )
+    if (await this.retireMissingAgentPane(workspaceId, historyOnly, candidates, receipt, snapshot))
       return true;
-    if (panes.size === 0 && candidates.length === 0 && !receipt && historyOnly) return false;
-    if (panes.size !== 1)
-      throw new Error("Pi pane ownership changed or is unavailable; refresh before closing");
-    await this.applySnapshot(snapshot);
-    await this.backendFor(socket).closePane(socket, [...panes][0]!);
-    await this.reconcileClosed(snapshot);
-    return true;
+    if (candidates.length === 0 && !receipt && historyOnly) return false;
+    throw new Error("Pi pane ownership changed or is unavailable; refresh before closing");
   }
-  closeWorkspace(workspaceId: string): Promise<boolean> {
-    if (!this.ownsId(workspaceId)) return Promise.resolve(false);
-    return this.serial(async () => {
+  async closeWorkspace(workspaceId: string): Promise<boolean> {
+    if (!this.ownsId(workspaceId)) return false;
+    return this.closeAfterOwners(() => {
       const p = this.placements.get(workspaceId);
-      if (!p) throw new Error("Unknown tmux workspace; refresh before closing");
-      const snapshot = await this.verify(p.tmuxSocket, p.tmuxServerId);
-      if (!snapshot.panes.some((pane) => pane.windowId === p.tmuxWindowId))
-        throw new Error("Tmux window no longer exists");
-      await this.applySnapshot(snapshot);
-      await this.backendFor(p.tmuxSocket).closeContainer(p.tmuxSocket, p.tmuxWindowId);
-      await this.reconcileClosed(snapshot);
-      return true;
-    });
+      return (
+        p && {
+          socket: p.tmuxSocket,
+          serverId: p.tmuxServerId,
+          contains: (pane: Pane) => pane.windowId === p.tmuxWindowId,
+          close: (backend: TerminalTopologyBackend) =>
+            backend.closeContainer(p.tmuxSocket, p.tmuxWindowId),
+        }
+      );
+    }, "tmux workspace");
   }
-  closeProject(projectId: string): Promise<boolean> {
-    if (!this.ownsId(projectId, "prj")) return Promise.resolve(false);
-    return this.serial(async () => {
+  async closeProject(projectId: string): Promise<boolean> {
+    if (!this.ownsId(projectId, "prj")) return false;
+    return this.closeAfterOwners(() => {
       const p = this.projects.get(projectId);
-      if (!p) throw new Error("Unknown tmux project; refresh before closing");
-      const snapshot = await this.verify(p.socket, p.serverId);
-      if (!snapshot.sessions.some((session) => session.id === p.sessionId))
-        throw new Error("Tmux session no longer exists");
-      await this.applySnapshot(snapshot);
-      await this.backendFor(p.socket).closeRootContainer(p.socket, p.sessionId);
+      return (
+        p && {
+          ...p,
+          contains: (pane: Pane) => pane.sessionId === p.sessionId,
+          close: (backend: TerminalTopologyBackend) =>
+            backend.closeRootContainer(p.socket, p.sessionId),
+        }
+      );
+    }, "tmux project");
+  }
+  // Registered Pi owners end through the same graceful exit as archive before their
+  // container closes. Owner archive takes the queue itself, so it runs between turns.
+  private async closeAfterOwners(
+    target: () =>
+      | {
+          socket: string;
+          serverId: string;
+          contains: (pane: Pane) => boolean;
+          close: (backend: TerminalTopologyBackend) => Promise<void>;
+        }
+      | undefined,
+    name: string,
+  ): Promise<boolean> {
+    const owners = await this.serial(async () => {
+      const found = target();
+      if (!found) throw new Error(`Unknown ${name}; refresh before closing`);
+      const snapshot = await this.verify(found.socket, found.serverId);
+      const panes = snapshot.panes.filter(found.contains);
+      if (!panes.length) throw new Error(`The ${name} no longer exists`);
+      return new Set(panes.flatMap((pane) => (pane.agentId ? [pane.agentId] : [])));
+    });
+    for (const agentId of owners) await this.options.archiveAgentOwner(agentId);
+    if (owners.size) await this.ownersRetired(owners);
+    return this.serial(async () => {
+      const found = target();
+      if (!found) return true;
+      const snapshot = await this.verify(found.socket, found.serverId);
+      const panes = snapshot.panes.filter(found.contains);
+      if (panes.some((pane) => pane.agentId))
+        throw new Error(`A Pi in the ${name} is still running; nothing was closed`);
+      if (panes.length) {
+        await this.applySnapshot(snapshot);
+        await found.close(this.backendFor(found.socket));
+      }
       await this.reconcileClosed(snapshot);
       return true;
     });
@@ -1720,21 +1491,29 @@ export class TmuxTopology {
   }
   // Only the explicit UI/CLI close request calls this. Reconciliation and daemon
   // shutdown call the unmodified terminalManager.killTerminal (proxy detach only).
-  closeTerminal(terminalId: string): Promise<boolean> {
-    return this.serial(async () => {
+  // A Pi's own terminal closes through the same graceful owner exit as archive.
+  async closeTerminal(terminalId: string): Promise<boolean> {
+    const owner = await this.serial(async () => {
       const record = this.paneTerminals.get(terminalId);
       if (!record) return false;
-      if (record.agentId !== undefined)
-        throw new Error("A Pi terminal closes when its agent is archived");
       const placement = this.placements.get(record.workspaceId);
       if (!placement) throw new Error("Stale tmux terminal placement");
-      await this.verify(record.socket, placement.tmuxServerId);
-      if (record.pane) await this.backendFor(record.socket).closePane(record.socket, record.pane);
-      else this.options.terminalManager.killTerminal(terminalId);
+      const snapshot = await this.verify(record.socket, placement.tmuxServerId);
+      if (record.agentId) {
+        const pane = snapshot.panes.find(
+          (row) => paneKey(snapshot, row.observation) === terminalId,
+        );
+        if (pane?.agentId !== record.agentId)
+          throw new Error("Pi terminal ownership changed; refresh before closing");
+        return record.agentId;
+      }
+      await this.backendFor(record.socket).closePane(record.socket, record.pane);
       this.paneTerminals.delete(terminalId);
       await this.persist();
       return true;
     });
+    if (typeof owner === "string") await this.options.archiveAgentOwner(owner);
+    return owner !== false;
   }
   async agentEnv(
     workspaceId: string | undefined,

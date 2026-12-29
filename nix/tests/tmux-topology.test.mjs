@@ -6,13 +6,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripTypeScriptTypes } from "node:module";
 import { createHash } from "node:crypto";
-import net from "node:net";
 
 // Use the shipped registry schema, not a permissive test-only copy. No tmux command
 // is executed: every topology process boundary is injected below.
 const install = process.env.PASEO_INSTALL;
 if (!install) throw new Error("Set PASEO_INSTALL to installed lib/paseo directory");
-const { TmuxTopologyBackend, HerdrTopologyBackend } = await import(
+const { TmuxTopologyBackend, HerdrTopologyBackend, terminalTopologyId } = await import(
   pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/topology.js")).href
 );
 // Resolve the source's relative and terminal imports to the installed build.
@@ -36,15 +35,9 @@ const code = stripTypeScriptTypes(source, { mode: "transform" });
 const {
   TmuxTopology,
   projectSnapshot,
-  topologyId,
   readSnapshot,
   startTmuxTopology,
   topologyBackends,
-  classifyPaneOwner,
-  classifyBackgroundJobPane,
-  classifyBackgroundJobLaunch,
-  classifyManagedLaunch,
-  decodeTmuxLaunchCommand,
   readPiProcessIdentity,
   claimAgentArchive,
 } = await import(
@@ -52,100 +45,6 @@ const {
     ? pathToFileURL(path.join(install, "packages/server/dist/server/server/tmux-topology.js")).href
     : `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`
 );
-
-test("managed launch evidence classifies the gate before import and validates committed incarnation", async (t) => {
-  const directory = await fs.mkdtemp(path.join(tmpdir(), "paseo-launch-test-"));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const socket = path.join(directory, "socket");
-  await fs.writeFile(socket, "");
-  const file = path.join(directory, "launch-intent.json");
-  const nonce = "a".repeat(64);
-  const command = `PASEO_MANAGED_LAUNCH=${Buffer.from(file).toString("base64url")}.${nonce}; gate shell`;
-  const intent = {
-    schemaVersion: 1,
-    command,
-    nonce,
-    socketPath: socket,
-    serverEpoch: "1:2",
-    ownerPid: 10,
-    ownerToken: "10:20",
-    runtimeId: "runtime",
-    childId: "child",
-    presentation: "background",
-  };
-  await fs.writeFile(file, JSON.stringify(intent), { mode: 0o600 });
-  const pane = {
-    startCommand: `"${command}"`,
-    socket,
-    serverId: "1:2:3",
-    paneId: "%4",
-    panePid: "30",
-    dead: false,
-  };
-  const owner = async (pid) => ({ startToken: `boot:${pid === "10" ? "20" : "40"}`, state: "S" });
-  assert.equal(await classifyManagedLaunch(pane, owner), "background");
-  assert.equal(
-    await classifyManagedLaunch(
-      { ...pane, startCommand: `"${command}; arbitrary command"` },
-      owner,
-    ),
-    undefined,
-  );
-  assert.equal(await classifyManagedLaunch({ ...pane, serverId: "1:3:3" }, owner), undefined);
-  await fs.writeFile(file, JSON.stringify({ ...intent, command: undefined }));
-  assert.equal(await classifyManagedLaunch(pane, owner), undefined);
-  await fs.writeFile(file, JSON.stringify(intent));
-  await fs.chmod(file, 0o644);
-  assert.equal(await classifyManagedLaunch(pane, owner), undefined);
-  await fs.chmod(file, 0o600);
-  await fs.chmod(directory, 0o755);
-  assert.equal(await classifyManagedLaunch(pane, owner), undefined);
-  await fs.chmod(directory, 0o700);
-  await fs.rename(file, `${file}.real`);
-  await fs.symlink(`${file}.real`, file);
-  assert.equal(await classifyManagedLaunch(pane, owner), undefined);
-  await fs.unlink(file);
-  await fs.rename(`${file}.real`, file);
-  assert.equal(
-    await classifyManagedLaunch({ ...pane, startCommand: "ordinary shell" }, owner),
-    undefined,
-  );
-  assert.equal(await classifyManagedLaunch(pane, async () => undefined), undefined);
-  await fs.writeFile(file, JSON.stringify({ ...intent, presentation: "foreground-staged" }));
-  assert.equal(await classifyManagedLaunch(pane, owner), "foreground-staged");
-  const manifest = {
-    runtimeId: "runtime",
-    childId: "child",
-    panePid: 30,
-    paneProcessToken: "30:40",
-    placement: { ownershipNonce: nonce, paneId: "%4" },
-    presentation: "background",
-  };
-  await fs.writeFile(path.join(directory, "manifest.json"), JSON.stringify(manifest), {
-    mode: 0o600,
-  });
-  assert.equal(await classifyManagedLaunch(pane, owner), "background");
-  assert.equal(
-    await classifyManagedLaunch(pane, async () => ({ startToken: "boot:41", state: "S" })),
-    undefined,
-  );
-  assert.equal(
-    await classifyManagedLaunch({ ...pane, dead: true }, async () => undefined),
-    "background",
-  );
-  assert.equal(await classifyManagedLaunch({ ...pane, paneId: "%5" }, owner), undefined);
-});
-
-test("tmux launch command decoding never evaluates or accepts unknown shell escapes", () => {
-  assert.equal(
-    decodeTmuxLaunchCommand('"test \\$name \\"quoted\\" \\\\ path\\n\\t\\037"'),
-    'test $name "quoted" \\ path\n\t\x1f',
-  );
-  assert.equal(decodeTmuxLaunchCommand('"bad\\q"'), undefined);
-  assert.equal(decodeTmuxLaunchCommand('"bad" suffix"'), undefined);
-  assert.equal(decodeTmuxLaunchCommand('"bad\\"'), undefined);
-  assert.equal(decodeTmuxLaunchCommand("unquoted"), undefined);
-});
 
 function snapshot() {
   return {
@@ -190,6 +89,7 @@ function snapshot() {
     ],
   };
 }
+const topologyId = (kind, ...parts) => terminalTopologyId(kind, "tmux", ...parts);
 // Injected pane rows stand in for real tmux observations.
 function observed(rows) {
   rows.backend ??= "tmux";
@@ -443,138 +343,115 @@ test("import uses real schema and is idempotent; an agent pane gets one interact
   assert.equal(JSON.stringify(index).includes("token"), false);
 });
 
-test("a registered Pi in a Herdr pane is an agent with an interactive terminal and is never archived while live; a viewerless hc job keeps its workspace", async (t) => {
+test("registered Herdr Pi and hc job viewer classify from private records; the Pi's own terminal closes through archive", async (t) => {
   const { presentationTerminalId, herdrWorkspaceId, hcTerminalId } = await import(
     pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
       .href
   );
   const f = await fixture(t);
-  const { HOME, PI_CODING_AGENT_DIR } = process.env;
-  t.after(() => Object.assign(process.env, { HOME, PI_CODING_AGENT_DIR }));
-  process.env.HOME = f.home;
-  process.env.PI_CODING_AGENT_DIR = path.join(f.home, "agent");
-  const runtimes = path.join(f.home, ".pi/paseo-bridge/runtimes");
-  await fs.mkdir(runtimes, { recursive: true, mode: 0o700 });
+  const { HOME, PI_CODING_AGENT_DIR, PATH } = process.env;
+  t.after(() => Object.assign(process.env, { HOME, PI_CODING_AGENT_DIR, PATH }));
   await fs.chmod(f.home, 0o700);
-  const socket = path.join(f.home, "herdr.sock");
-  const presentation = {
-    backend: "herdr",
-    socketPath: socket,
-    socketInode: "7",
-    workspaceId: "w1",
-    tabId: "w1:t1",
-    paneId: "p1",
-    terminalId: "term1",
-  };
+  const bin = path.join(f.home, "bin");
+  const unitState = path.join(f.home, "unit-state");
+  await fs.mkdir(bin);
   await fs.writeFile(
-    path.join(runtimes, "root.json"),
-    JSON.stringify({
-      agentId: "root-agent",
-      pid: process.pid,
-      processStartToken: (await readPiProcessIdentity(String(process.pid))).startToken,
-      presentation,
-      cwd: "/same",
-    }),
-    { mode: 0o600 },
+    path.join(bin, "systemctl"),
+    `#!${process.execPath}\nprocess.stdout.write(require("fs").readFileSync(${JSON.stringify(unitState)}))`,
+    { mode: 0o700 },
   );
-  const pane = {
-    id: "p1",
+  Object.assign(process.env, {
+    HOME: f.home,
+    PI_CODING_AGENT_DIR: path.join(f.home, "agent"),
+    PATH: `${bin}:${PATH}`,
+  });
+  const socket = path.join(f.home, "herdr.sock");
+  const viewer = { backend: "herdr", socketPath: socket, socketInode: "7", workspaceId: "w1" };
+  const root = { ...viewer, tabId: "w1:t1", paneId: "p1", terminalId: "term1" };
+  const job = {
+    backend: "hc",
+    socketPath: "/hc.sock",
+    address: "t7",
+    herdr: { ...root, paneId: "p2" },
+  };
+  const record = async (directory, file, value) => {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(directory, file), JSON.stringify(value), { mode: 0o600 });
+  };
+  const owner = (await readPiProcessIdentity(String(process.pid))).startToken;
+  await record(path.join(f.home, ".pi/paseo-bridge/runtimes"), "root.json", {
+    agentId: "root-agent",
+    pid: process.pid,
+    processStartToken: owner,
+    presentation: root,
+  });
+  const jobId = `job-${"b".repeat(24)}`;
+  const jobDirectory = path.join(f.home, "agent/state/background-jobs-v1/jobs", jobId);
+  await record(jobDirectory, "launch.json", { presentation: job, unit: `pi-job-${jobId}.service` });
+  await record(jobDirectory, "metadata.json", { id: jobId, name: "Private job" });
+  const pane = (id, extra) => ({
+    id,
     sessionId: "w1",
     containerId: "w1:t1",
     containerName: "Tab",
     cwd: "/same",
     currentCommand: "node",
-    command: undefined,
     title: "",
     processId: "1",
-    exited: undefined,
     tags: {},
-    presentation,
+    ...extra,
+  });
+  const hosted = { socketPath: "/hc.sock", terminal: { address: "t7", state: "live" } };
+  const state = {
+    backend: "herdr",
+    socket,
+    serverId: "7",
+    sessions: [{ id: "w1", name: "Root", cwd: "/same", tags: {} }],
+    panes: [pane("p1", { presentation: root }), pane("p2", { presentation: job, hosted })],
   };
-  const state = { backend: "herdr", socket, serverId: "7", sessions: [], panes: [pane] };
-  state.sessions.push({ id: "w1", name: "Root", cwd: "/same", tags: {} });
   const herdr = Object.assign(
     new HerdrTopologyBackend({ executable: "/private/herdr", hcExecutable: "/private/hc" }),
     { snapshot: async () => structuredClone(state) },
   );
-  // A job whose Herdr viewer was closed: its hc terminal is still live.
-  const jobId = `job-${"b".repeat(24)}`;
-  const job = path.join(f.home, "agent/state/background-jobs-v1/jobs", jobId);
-  const hcSocket = path.join(f.home, "hc", "hc.sock");
-  await fs.mkdir(job, { recursive: true, mode: 0o700 });
-  await fs.mkdir(path.dirname(hcSocket), { mode: 0o700 });
-  const hosted = { backend: "hc", socketPath: hcSocket, address: "t7", herdr: presentation };
-  const write = (file, value) =>
-    fs.writeFile(path.join(job, file), JSON.stringify(value), { mode: 0o600 });
-  await write("launch.json", { presentation: hosted });
-  await write("metadata.json", { id: jobId, cwd: "/same", name: "Private job" });
-  const hc = net.createServer((connection) =>
-    connection.once("data", (line) => {
-      const { method } = JSON.parse(line);
-      const result =
-        method === "hello"
-          ? {
-              generation: 1,
-              methods: [
-                "terminal.run",
-                "terminal.get",
-                "terminal.list",
-                "terminal.read",
-                "terminal.kill",
-              ],
-            }
-          : {
-              terminals: [
-                {
-                  address: "t7",
-                  argv: [],
-                  cwd: "/same",
-                  state: "live",
-                  labels: { "pi.job": jobId },
-                },
-              ],
-            };
-      connection.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result }) + "\n");
-    }),
-  );
-  await new Promise((resolve) => hc.listen(hcSocket, resolve));
-  t.after(() => hc.close());
   const associations = [];
   const archived = [];
+  const owners = [];
   Object.assign(f.options, {
     backends: [herdr],
     sockets: async () => [socket],
     snapshot: (server) => readSnapshot(server, herdr),
     associateAgent: async (...args) => associations.push(args),
     archiveAgent: async (...args) => archived.push(args) > 0,
+    archiveAgentOwner: async (id) => owners.push(id),
   });
+  await fs.writeFile(unitState, "active\n");
   f.topology = new TmuxTopology(f.options);
   await f.topology.start();
-  const workspaceId = herdrWorkspaceId(presentation);
+  const workspaceId = herdrWorkspaceId(root);
   assert.deepEqual(associations, [["root-agent", workspaceId]]);
-  assert.deepEqual(f.creates, [
-    {
-      id: presentationTerminalId(presentation),
-      cwd: "/same",
-      workspaceId,
-      name: "p1",
-      command: "/private/herdr",
-      args: ["terminal", "attach", "term1"],
-      env: { HERDR_SOCKET_PATH: socket },
-    },
-    {
-      id: hcTerminalId(hosted),
-      cwd: "/same",
-      workspaceId,
-      name: "Private job",
-      command: "/private/hc",
-      args: ["attach", "t7"],
-      env: { HC_SOCKET: hcSocket },
-    },
-  ]);
-  await assert.rejects(f.topology.closeTerminal(presentationTerminalId(presentation)));
-  assert.equal(await f.topology.closeTerminal(hcTerminalId(hosted)), true);
-  assert.deepEqual(f.detaches, [hcTerminalId(hosted)]);
+  assert.deepEqual(
+    f.creates.map(({ id, name, command, args, env }) => ({ id, name, command, args, env })),
+    [
+      {
+        id: presentationTerminalId(root),
+        name: "p1",
+        command: "/private/herdr",
+        args: ["terminal", "attach", "term1"],
+        env: { HERDR_SOCKET_PATH: socket },
+      },
+      {
+        id: hcTerminalId(job),
+        name: "Private job",
+        command: "/private/hc",
+        args: ["attach", "t7"],
+        env: { HC_SOCKET: "/hc.sock" },
+      },
+    ],
+  );
+  assert.equal(await f.topology.closeTerminal(presentationTerminalId(root)), true);
+  assert.deepEqual(owners, ["root-agent"]);
+  await fs.writeFile(unitState, "inactive\n");
+  assert.equal((await readSnapshot(socket, herdr)).panes[1].backgroundJob, false);
   state.panes = [];
   await f.topology.reconcile();
   assert.deepEqual(archived, []);
@@ -974,65 +851,6 @@ test("failed archive callback retains ownership for idempotent retry", async (t)
   assert.deepEqual(f.calls, []);
 });
 
-test("stale ID/dead PID/reused PID/missing token never hide an ordinary returned shell", async () => {
-  const ordinary = { agent: false, agentId: undefined };
-  assert.deepEqual(await classifyPaneOwner({ command: "zsh", agentId: "stale" }), ordinary);
-  assert.deepEqual(
-    await classifyPaneOwner({ command: "zsh", pid: "42", agentId: "stale" }, async () => ({
-      startToken: "abcd:1",
-      state: "S",
-    })),
-    ordinary,
-  );
-  const tagged = { command: "zsh", pid: "42", startToken: "abcd:1", agentId: "stale" };
-  assert.deepEqual(await classifyPaneOwner(tagged, async () => undefined), ordinary);
-  assert.deepEqual(
-    await classifyPaneOwner(tagged, async () => ({ startToken: "abcd:2", state: "S" })),
-    ordinary,
-  );
-  assert.deepEqual(
-    await classifyPaneOwner(tagged, async () => ({ startToken: "abcd:1", state: "Z" })),
-    ordinary,
-  );
-});
-
-test("valid Pi PID/start token protects foreground bash/agentsh children and startup without an agent ID", async () => {
-  const read = async () => ({ startToken: "abcd:1234", state: "S" });
-  for (const command of ["bash", "zsh", "agentsh", "sleep", "node"]) {
-    assert.deepEqual(
-      await classifyPaneOwner(
-        { command, pid: "42", startToken: "abcd:1234", agentId: "live" },
-        read,
-      ),
-      { agent: true, agentId: "live" },
-    );
-  }
-  assert.deepEqual(
-    await classifyPaneOwner({ command: "bash", pid: "42", startToken: "abcd:1234" }, read),
-    { agent: true, agentId: undefined },
-  );
-  assert.deepEqual(await classifyPaneOwner({ command: "pi", agentId: "stale" }), {
-    agent: true,
-    agentId: undefined,
-  });
-});
-
-test("unknown owner inspection failure is not interpreted as ordinary-shell transition", async () => {
-  await assert.rejects(
-    classifyPaneOwner(
-      { command: "zsh", pid: "42", startToken: "abcd:1234", agentId: "live" },
-      async () => {
-        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
-      },
-    ),
-    /permission denied/,
-  );
-  const identity = await readPiProcessIdentity(String(process.pid));
-  const boot = (await fs.readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
-  assert.ok(identity.startToken.startsWith(`${boot}:`));
-  assert.match(identity.startToken.slice(boot.length + 1), /^\d+$/);
-});
-
 test("same-pane Pi exit archives old agent and exposes existing shell without killing pane/window", async (t) => {
   const f = await fixture(t);
   const archived = [];
@@ -1040,14 +858,7 @@ test("same-pane Pi exit archives old agent and exposes existing shell without ki
   f.current.panes[1].agentId = "exited-pi";
   await f.topology.start();
   const workspace = [...f.topology.placements.values()].find((p) => p.tmuxWindowId === "@2");
-  Object.assign(
-    f.current.panes[1],
-    { command: "zsh" },
-    await classifyPaneOwner(
-      { command: "zsh", agentId: "exited-pi", pid: "42", startToken: "abcd:1" },
-      async () => undefined,
-    ),
-  );
+  Object.assign(f.current.panes[1], { command: "zsh", agent: false, agentId: undefined });
   await f.topology.reconcile();
   await f.topology.reconcile();
   assert.deepEqual(archived, [["exited-pi", workspace.workspaceId]]);
@@ -1071,13 +882,7 @@ test("unknown startup owner is protected, verified same-pane successor retires o
   };
   f.current.panes[1].agentId = "old-pi";
   await f.topology.start();
-  Object.assign(
-    f.current.panes[1],
-    await classifyPaneOwner({ command: "agentsh", pid: "42", startToken: "abcd:2" }, async () => ({
-      startToken: "abcd:2",
-      state: "S",
-    })),
-  );
+  Object.assign(f.current.panes[1], { agent: true, agentId: undefined });
   await f.topology.reconcile();
   f.current.panes[1].agentId = "successor";
   await f.topology.reconcile();
@@ -1617,41 +1422,6 @@ test("restart loads identity index and does not recreate existing proxies", asyn
   assert.equal(again.placements.size, 2);
 });
 
-test("background job presentation requires a valid job marker and matching live process incarnation", async () => {
-  const input = { jobId: `job-${"a".repeat(24)}`, pid: "123", startToken: "linux-proc:456" };
-  assert.equal(
-    await classifyBackgroundJobPane(input, async () => ({ startToken: "abcd:456", state: "S" })),
-    true,
-  );
-  for (const owner of [
-    undefined,
-    { startToken: "abcd:789", state: "S" },
-    { startToken: "abcd:456", state: "Z" },
-  ]) {
-    assert.equal(await classifyBackgroundJobPane(input, async () => owner), false);
-  }
-  for (const change of [{ jobId: "ordinary" }, { pid: "0" }, { startToken: "" }]) {
-    assert.equal(
-      await classifyBackgroundJobPane({ ...input, ...change }, async () =>
-        assert.fail("invalid evidence must not inspect a process"),
-      ),
-      false,
-    );
-  }
-  assert.equal(
-    await classifyBackgroundJobPane({ ...input, pid: "", dead: true }, async () =>
-      assert.fail("retained dead pane needs no live process"),
-    ),
-    true,
-  );
-  await assert.rejects(
-    classifyBackgroundJobPane(input, async () => {
-      throw Error("permission denied");
-    }),
-    /permission denied/,
-  );
-});
-
 for (const companion of [
   "verified job",
   "retained job",
@@ -1703,165 +1473,3 @@ for (const mixed of [false, true]) {
     assert.deepEqual(f.calls, [], "classification cannot mutate panes");
   });
 }
-
-test("job launch evidence validates creation, commit, completion and rejects stale or forged evidence", async (t) => {
-  const directory = await fs.mkdtemp(path.join(tmpdir(), "paseo-job-launch-"));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const socket = path.join(directory, "socket");
-  await fs.writeFile(socket, "");
-  const file = path.join(directory, "launch-intent.json");
-  const nonce = "a".repeat(64);
-  const command = `PASEO_BACKGROUND_JOB_LAUNCH=${Buffer.from(file).toString("base64url")}.${nonce} runner`;
-  const intent = {
-    schemaVersion: 1,
-    nonce,
-    command,
-    jobId: `job-${"b".repeat(24)}`,
-    socketPath: socket,
-    serverEpoch: "1:2",
-    ownerPid: 10,
-    ownerToken: "10:20",
-  };
-  const pane = {
-    startCommand: `"${command}"`,
-    socket,
-    serverId: "1:2:3",
-    paneId: "%4",
-    panePid: "30",
-    dead: false,
-  };
-  const owner = async (pid) => ({ startToken: `boot:${pid === "10" ? "20" : "40"}`, state: "S" });
-  const save = (record) => fs.writeFile(file, JSON.stringify(record), { mode: 0o600 });
-  await save(intent);
-  assert.equal(await classifyBackgroundJobLaunch(pane, owner), true);
-  assert.equal(await classifyBackgroundJobLaunch({ ...pane, dead: true }, owner), false);
-  assert.equal(await classifyBackgroundJobLaunch(pane, async () => undefined), false);
-  const committed = { ...intent, paneId: "%4", panePid: 30, paneStartToken: "linux-proc:40" };
-  await save(committed);
-  assert.equal(await classifyBackgroundJobLaunch(pane, owner), true);
-  assert.equal(
-    await classifyBackgroundJobLaunch({ ...pane, panePid: "", dead: true }, async () => undefined),
-    true,
-  );
-  assert.equal(await classifyBackgroundJobLaunch({ ...pane, paneId: "%5" }, owner), false);
-  assert.equal(await classifyBackgroundJobLaunch({ ...pane, serverId: "1:9:3" }, owner), false);
-  assert.equal(
-    await classifyBackgroundJobLaunch({ ...pane, startCommand: `"${command}; extra"` }, owner),
-    false,
-  );
-  assert.equal(
-    await classifyBackgroundJobLaunch(pane, async () => ({ startToken: "boot:99", state: "S" })),
-    false,
-  );
-  await fs.chmod(file, 0o644);
-  assert.equal(await classifyBackgroundJobLaunch(pane, owner), false);
-});
-
-test("snapshot reader classifies backend observations and infrastructure tags", async (t) => {
-  const f = await fixture(t);
-  const socket = path.join(f.home, "snapshot-socket");
-  let currentCommand = "node",
-    jobPane = false,
-    jobName = "Build the package",
-    paneTitle = "pane-fallback";
-  const tags = (values) => ({ "@pi_infrastructure": "", "@paseo_infrastructure": "", ...values });
-  const run = {
-    snapshot: async () => ({
-      backend: "tmux",
-      socket,
-      serverId: "1:2:3",
-      sessions: [
-        { id: "$2", name: "user", cwd: "/same", tags: tags({}) },
-        { id: "$0", name: "stage", cwd: "/same", tags: tags({ "@pi_infrastructure": "1" }) },
-      ],
-      panes: [
-        {
-          id: "%4",
-          sessionId: "$2",
-          containerId: "@3",
-          containerName: "window",
-          cwd: "/same",
-          currentCommand,
-          command: "",
-          title: jobPane ? paneTitle : "",
-          processId: jobPane ? "123" : "",
-          exited: false,
-          tags: tags(
-            jobPane
-              ? {
-                  "@pi_background_job_id": `job-${"a".repeat(24)}`,
-                  "@pi_background_job_name": jobName,
-                  "@pi_background_job_start_token": "linux-proc:1234",
-                }
-              : {
-                  "@paseo_pi_agent_pid": "123",
-                  "@paseo_agent_id": "agent-1",
-                  "@paseo_pi_agent_start_token": "abcd:1234",
-                },
-          ),
-        },
-      ],
-    }),
-  };
-  const s = await readSnapshot(socket, run, async () => ({ startToken: "abcd:1234", state: "S" }));
-  assert.equal(s.sessions[1].infrastructure, true);
-  assert.equal(s.panes[0].agent, true);
-  assert.equal(projectSnapshot(s).windows[0].tmuxWindowId, "@3");
-  currentCommand = "zsh";
-  const returnedShell = await readSnapshot(socket, run, async () => undefined);
-  assert.equal(returnedShell.panes[0].agent, false);
-  assert.equal(returnedShell.panes[0].agentId, undefined);
-  assert.equal(projectSnapshot(returnedShell).windows.length, 1);
-  jobPane = true;
-  const observedJob = await readSnapshot(socket, run, async () => ({
-    startToken: "abcd:1234",
-    state: "S",
-  }));
-  assert.equal(observedJob.panes[0].agent, false);
-  assert.equal(observedJob.panes[0].backgroundJob, true);
-  assert.equal(observedJob.panes[0].backgroundJobName, "Build the package");
-  // Updated published metadata is reflected by the next topology snapshot.
-  jobName = "Build release artifacts";
-  const renamedJob = await readSnapshot(socket, run, async () => ({
-    startToken: "abcd:1234",
-    state: "S",
-  }));
-  assert.equal(renamedJob.panes[0].backgroundJobName, "Build release artifacts");
-  const f2 = await fixture(t);
-  await f2.topology.start();
-  const observedPane = {
-    ...f2.current.panes[0],
-    backgroundJob: true,
-    backgroundJobName: "Build the package",
-  };
-  f2.current.panes = [observedPane];
-  await f2.topology.reconcile();
-  const terminalKey = topologyId("trm", f2.current.socket, f2.current.serverId, observedPane.id);
-  assert.equal(f2.terminalManager.getTerminal(terminalKey).getTitle(), "Build the package");
-  f2.current.panes[0] = { ...observedPane, backgroundJobName: "Build release artifacts" };
-  await f2.topology.reconcile();
-  assert.equal(f2.terminalManager.getTerminal(terminalKey).getTitle(), "Build release artifacts");
-  f2.current.panes[0] = { ...observedPane, backgroundJobName: "Background job" };
-  await f2.topology.reconcile();
-  assert.equal(f2.terminalManager.getTerminal(terminalKey).getTitle(), "Background job");
-  jobName = "";
-  paneTitle = `job-${"a".repeat(24)}`;
-  const idTitleFallback = await readSnapshot(socket, run, async () => ({
-    startToken: "abcd:1234",
-    state: "S",
-  }));
-  assert.equal(idTitleFallback.panes[0].backgroundJobName, "Background job");
-  jobPane = false;
-  const fallbackName = await readSnapshot(socket, run, async () => ({
-    startToken: "abcd:1234",
-    state: "S",
-  }));
-  jobPane = true;
-  assert.equal(fallbackName.panes[0].backgroundJobName, undefined);
-  const reusedPid = await readSnapshot(socket, run, async () => ({
-    startToken: "abcd:999",
-    state: "S",
-  }));
-  assert.equal(reusedPid.panes[0].backgroundJob, false);
-  assert.equal(reusedPid.panes[0].backgroundJobName, undefined);
-});

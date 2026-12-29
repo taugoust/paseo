@@ -5,7 +5,10 @@ import { describe, expect, test, vi } from "vitest";
 import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { TmuxTopology, topologyId, type Snapshot } from "../tmux-topology.js";
+import { terminalTopologyId } from "@taugoust/pi-terminal/topology";
+import { TmuxTopology, type Snapshot } from "../tmux-topology.js";
+
+const topologyId = (kind: string, ...parts: string[]) => terminalTopologyId(kind, "tmux", ...parts);
 import type { StoredAgentRecord } from "./agent-storage.js";
 import {
   archiveAgentCommand,

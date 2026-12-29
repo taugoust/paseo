@@ -1,17 +1,12 @@
+import { execFile } from "node:child_process";
 import { constants, promises as fs } from "node:fs";
+import { promisify } from "node:util";
 import path from "node:path";
 import { homedir } from "node:os";
-import { HcTerminal } from "@taugoust/pi-terminal/hc";
 import {
   presentationTerminalId,
   type TerminalPresentation,
 } from "@taugoust/pi-terminal/presentation";
-import {
-  topologyPaneId,
-  type TopologyPane,
-  type TopologySnapshot,
-} from "@taugoust/pi-terminal/topology";
-import type { HostedTerminal } from "@taugoust/pi-terminal/types";
 
 /** Private producer records are presentation evidence, never authority to stop work. */
 export async function readPrivateRecord(file: string) {
@@ -47,6 +42,8 @@ async function records(directory: string) {
   }
 }
 
+const exec = promisify(execFile);
+
 type ReadOwner = (pid: string) => Promise<{ startToken: string; state: string } | undefined>;
 
 export interface RuntimeRecord {
@@ -54,11 +51,7 @@ export interface RuntimeRecord {
   pid: number;
   processStartToken: string;
   presentation: TerminalPresentation;
-  bridgeSocket?: unknown;
   managed?: unknown;
-  runtimeId?: unknown;
-  sessionFile?: unknown;
-  cwd?: unknown;
 }
 
 export interface ManagedPane {
@@ -67,7 +60,7 @@ export interface ManagedPane {
   jobName?: string;
 }
 
-const runtimeDirectory = () => path.join(homedir(), ".pi", "paseo-bridge", "runtimes");
+export const runtimeDirectory = () => path.join(homedir(), ".pi", "paseo-bridge", "runtimes");
 
 /** Live bridge runtimes with a recorded presentation. A live owner proves nothing about its pane. */
 export async function readLiveRuntimes(readOwner: ReadOwner): Promise<RuntimeRecord[]> {
@@ -87,158 +80,58 @@ export async function readLiveRuntimes(readOwner: ReadOwner): Promise<RuntimeRec
   return live;
 }
 
-/** A hosted terminal whose viewer was closed keeps its last recorded viewer placement. */
-function lastViewer(presentation: TerminalPresentation) {
-  return presentation.backend === "hc" ? presentation.herdr : undefined;
-}
-
-type Place = (
-  presentation: TerminalPresentation,
-  cwd: string,
-  name: string,
-) => Promise<TopologyPane | undefined>;
-
-/** Finds the observed pane for a presentation, or places a live hosted terminal without a viewer. */
-function placer(
-  snapshot: TopologySnapshot,
-  observed: Map<string, TopologyPane>,
-  detached: Set<TopologyPane>,
-): Place {
-  const hosts = new Map<string, Promise<HostedTerminal[]>>();
-  return async (presentation, cwd, name) => {
-    const id = presentationTerminalId(presentation);
-    if (!id) return undefined;
-    const pane = observed.get(id);
-    if (pane) return pane;
-    const viewer = lastViewer(presentation);
-    if (
-      presentation.backend !== "hc" ||
-      viewer?.socketPath !== snapshot.socket ||
-      viewer.socketInode !== snapshot.serverId
-    )
-      return undefined;
-    let pending = hosts.get(presentation.socketPath);
-    if (!pending) {
-      pending = HcTerminal.discover({ socketPath: presentation.socketPath }).then((host) =>
-        host.list(),
-      );
-      hosts.set(presentation.socketPath, pending);
-    }
-    const terminal = (await pending).find((item) => item.address === presentation.address);
-    if (terminal?.state !== "live") return undefined;
-    const containerName =
-      snapshot.panes.find((other) => other.containerId === viewer.tabId)?.containerName ??
-      viewer.tabId;
-    if (!snapshot.sessions.some((session) => session.id === viewer.workspaceId))
-      snapshot.sessions.push({ id: viewer.workspaceId, name: viewer.workspaceId, cwd, tags: {} });
-    const synthesized: TopologyPane = {
-      id,
-      sessionId: viewer.workspaceId,
-      containerId: viewer.tabId,
-      containerName,
-      cwd,
-      currentCommand: "",
-      command: undefined,
-      title: name,
-      processId: "",
-      exited: false,
-      tags: {},
-      presentation,
-      hosted: { socketPath: presentation.socketPath, terminal },
-    };
-    snapshot.panes.push(synthesized);
-    observed.set(id, synthesized);
-    detached.add(synthesized);
-    return synthesized;
-  };
-}
-
-async function classifyRuntime(record: RuntimeRecord, place: Place) {
-  let name = "Pi";
-  let nonce: unknown, group: unknown;
-  if (record.managed === true) {
-    const manifest = await readPrivateRecord(
-      path.join(path.dirname(String(record.sessionFile)), "manifest.json"),
-    );
-    const { presentation } = record;
-    if (
-      manifest.runtimeId !== record.runtimeId ||
-      manifest.sessionFile !== record.sessionFile ||
-      manifest.placement?.paneId !==
-        (presentation.backend === "hc" ? presentation.address : presentation.paneId)
-    )
-      throw new Error("Managed runtime does not match its worker manifest");
-    nonce = manifest.placement.ownershipNonce;
-    group = manifest.groupId;
-    name = manifest.childId;
-  }
-  const pane = await place(record.presentation, String(record.cwd), name);
-  if (!pane) return undefined;
-  const labels = pane.hosted?.terminal.labels;
-  if (
-    record.managed === true &&
-    labels &&
-    (labels["pi.worker.nonce"] !== nonce || labels["pi.worker.group"] !== group)
-  )
-    throw new Error("Managed terminal does not match its launch labels");
-  const managed: ManagedPane = { managed: record.managed === true };
-  if (typeof record.agentId === "string") managed.agentId = record.agentId;
-  return { pane, managed };
-}
-
-async function classifyJob(
-  directory: string,
-  id: string,
-  place: Place,
-  concerns: (presentation: TerminalPresentation) => boolean,
-) {
-  let launch;
-  try {
-    launch = await readPrivateRecord(path.join(directory, "launch.json"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  if (!launch.presentation || !concerns(launch.presentation)) return undefined;
-  const metadata = await readPrivateRecord(path.join(directory, "metadata.json"));
-  if (metadata.id !== id) throw new Error("Managed job identity changed");
-  const name = metadata.name ?? "Background job";
-  const pane = await place(launch.presentation, metadata.cwd, name);
-  if (!pane) return undefined;
-  const labels = pane.hosted?.terminal.labels;
-  if (labels && labels["pi.job"] !== id) throw new Error("Managed job label changed");
-  return { pane, managed: { jobName: name } };
-}
-
 /**
- * Classifies observed panes from private runtime and job launch records, keyed by
- * topology terminal ID. Hosted terminals without a viewer are appended to the
- * snapshot at their last recorded placement; `detached` lists them.
+ * Classifies observed terminals, by topology terminal ID, from private bridge runtime
+ * records with a live owner and from background job launch records.
  */
 export async function readManagedPanes(
-  snapshot: TopologySnapshot,
+  observed: ReadonlySet<string>,
   readOwner: ReadOwner,
-): Promise<{ classes: Map<string, ManagedPane>; detached: Set<TopologyPane> }> {
-  const observed = new Map(snapshot.panes.map((pane) => [topologyPaneId(snapshot, pane), pane]));
+): Promise<Map<string, ManagedPane>> {
   const classes = new Map<string, ManagedPane>();
-  const detached = new Set<TopologyPane>();
-  const place = placer(snapshot, observed, detached);
-  const concerns = (presentation: TerminalPresentation) =>
-    presentation.socketPath === snapshot.socket ||
-    lastViewer(presentation)?.socketPath === snapshot.socket;
-  const add = (found: { pane: TopologyPane; managed: ManagedPane } | undefined) => {
-    if (found) classes.set(topologyPaneId(snapshot, found.pane), found.managed);
-  };
-  for (const record of await readLiveRuntimes(readOwner))
-    if (concerns(record.presentation)) add(await classifyRuntime(record, place));
+  for (const record of await readLiveRuntimes(readOwner)) {
+    const id = presentationTerminalId(record.presentation);
+    if (!id || !observed.has(id)) continue;
+    const managed: ManagedPane = { managed: record.managed === true };
+    if (typeof record.agentId === "string") managed.agentId = record.agentId;
+    classes.set(id, managed);
+  }
   const jobs = path.join(
     process.env.PI_CODING_AGENT_DIR ?? path.join(homedir(), ".pi", "agent"),
     "state",
     "background-jobs-v1",
     "jobs",
   );
-  for (const id of await records(jobs))
-    if (/^job-[a-f0-9]{24}$/.test(id))
-      add(await classifyJob(path.join(jobs, id), id, place, concerns));
-  return { classes, detached };
+  const shown: Array<{ id: string; unit: string; name: string }> = [];
+  for (const job of await records(jobs)) {
+    if (!/^job-[a-f0-9]{24}$/.test(job)) continue;
+    let launch;
+    try {
+      launch = await readPrivateRecord(path.join(jobs, job, "launch.json"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    const id = launch.presentation && presentationTerminalId(launch.presentation);
+    if (!id || !observed.has(id)) continue;
+    const metadata = await readPrivateRecord(path.join(jobs, job, "metadata.json"));
+    if (metadata.id !== job) throw new Error("Managed job identity changed");
+    shown.push({ id, unit: launch.unit, name: metadata.name ?? "Background job" });
+  }
+  if (!shown.length) return classes;
+  // The job's systemd unit is its liveness, as background-job itself reads it.
+  const { stdout } = await exec("systemctl", [
+    "--user",
+    "show",
+    "--property=ActiveState",
+    "--value",
+    ...shown.map((job) => job.unit),
+  ]);
+  // One value per unit, separated by blank lines.
+  const states = stdout.trim().split("\n\n");
+  shown.forEach((job, index) => {
+    if (["active", "activating"].includes(states[index]!))
+      classes.set(job.id, { jobName: job.name });
+  });
+  return classes;
 }
