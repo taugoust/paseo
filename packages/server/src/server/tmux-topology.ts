@@ -830,7 +830,11 @@ export class TmuxTopology {
   }
 
   // A missing-pane archive is still guarded by the launch claim and a fresh ownership check.
-  private async archiveMissingPaneAgent(record: AgentPane, snapshot: Snapshot): Promise<boolean> {
+  private async archiveMissingPaneAgent(
+    record: AgentPane,
+    snapshot: Snapshot,
+    requireConfirmation = false,
+  ): Promise<boolean> {
     if (!this.options.archiveAgent || (await this.liveRuntime(record.agentId))) return false;
     const release = await claimAgentArchive(record.agentId, this.options.launchDirectory);
     if (!release) return false;
@@ -850,8 +854,9 @@ export class TmuxTopology {
         )
       )
         return false;
-      // Legacy void callbacks remain supported only for this pre-existing missing-pane path.
-      return (await this.options.archiveAgent(record.agentId, record.workspaceId)) !== false;
+      // Automatic cleanup retains its legacy void contract; explicit close needs confirmation.
+      const archived = await this.options.archiveAgent(record.agentId, record.workspaceId);
+      return requireConfirmation ? archived === true : archived !== false;
     } finally {
       await release();
     }
@@ -1217,7 +1222,10 @@ export class TmuxTopology {
     if (
       !record ||
       (workspaceId && workspaceId !== record.workspaceId) ||
-      !(await this.retireSuperseded(record, snapshot, candidates.length === 0))
+      !(
+        (await this.retireSuperseded(record, snapshot, candidates.length === 0)) ||
+        (await this.archiveMissingPaneAgent(record, snapshot, true))
+      )
     )
       return false;
     for (const [key, value] of this.paneAgents) if (value === record) this.paneAgents.delete(key);

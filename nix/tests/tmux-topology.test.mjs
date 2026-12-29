@@ -767,6 +767,133 @@ test("confirmed reap archives only tracked missing Pi pane once and never mutate
   assert.deepEqual(saved.agents, []);
 });
 
+for (const backend of ["tmux", "herdr"]) {
+  test(`${backend}: native archive removes a worker presentation before exact-row retirement`, async (t) => {
+    const f = await fixture(t);
+    f.current.backend = backend;
+    f.current.panes[1].agentId = "reaped-worker";
+    observed(f.current);
+    if (backend === "herdr") {
+      f.options.backends = [new HerdrTopologyBackend({ executable: "/private/herdr" })];
+      for (const pane of f.current.panes)
+        pane.observation.presentation = { backend, terminalId: `term-${pane.id}` };
+      f.topology = new TmuxTopology(f.options);
+    }
+    for (const adapter of f.options.backends)
+      for (const operation of ["closePane", "closeContainer", "closeRootContainer"])
+        adapter[operation] = async () => assert.fail("native archive already owns teardown");
+    const load = (file) =>
+      import(
+        pathToFileURL(path.join(install, "packages/server/dist/server/server/agent", file)).href
+      );
+    const { AgentManager } = await load("agent-manager.js");
+    const { AgentStorage } = await load("agent-storage.js");
+    const { archiveAgentCommand } = await load("lifecycle-command.js");
+    const { default: pino } = await import(
+      pathToFileURL(path.join(install, "node_modules/pino/pino.js")).href
+    );
+    const logger = pino({ enabled: false });
+    const storage = new AgentStorage(path.join(f.home, "agents"), logger);
+    const manager = new AgentManager({
+      clients: {},
+      registry: storage,
+      logger,
+      pluginLifecycle: {
+        wait: async () => {
+          f.current.panes.splice(1, 1);
+        },
+      },
+    });
+    t.after(async () => {
+      f.topology.stop();
+      await storage.flush();
+    });
+    await f.topology.start();
+    f.topology.stop();
+    const workspaceId = [...f.topology.placements.values()].find(
+      (p) => p.tmuxWindowId === "@2",
+    ).workspaceId;
+    await storage.upsert({
+      id: "reaped-worker",
+      provider: "pi",
+      workspaceId,
+      cwd: f.home,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      labels: {},
+      lastStatus: "closed",
+      config: null,
+      persistence: null,
+      archivedAt: null,
+    });
+    assert.equal(await f.topology.closeAgent("reaped-worker", workspaceId), false);
+    const worker = f.current.panes.splice(1, 1)[0];
+    f.options.archiveAgent = async () => assert.fail("fresh ownership must be revalidated");
+    for (const change of ["unknown", "old", "replacement", "server", "infrastructure"]) {
+      let reads = 0;
+      f.options.snapshot = async () => {
+        const fresh = structuredClone(f.current);
+        if (++reads > 1) {
+          if (change === "server") fresh.serverId = "replacement-incarnation";
+          else
+            fresh.panes.push({
+              ...worker,
+              infrastructure: change === "infrastructure",
+              agentId:
+                change === "old"
+                  ? "reaped-worker"
+                  : change === "replacement"
+                    ? "another-worker"
+                    : undefined,
+            });
+        }
+        return fresh;
+      };
+      await assert.rejects(f.topology.closeAgent("reaped-worker", workspaceId));
+      assert.ok((await savedAgents(f)).includes("reaped-worker"));
+    }
+    f.options.snapshot = async () => structuredClone(f.current);
+    const release = await claimAgentArchive("reaped-worker", f.options.launchDirectory);
+    await assert.rejects(f.topology.closeAgent("reaped-worker", workspaceId));
+    await release();
+    const home = process.env.HOME;
+    process.env.HOME = f.home;
+    t.after(() => {
+      process.env.HOME = home;
+    });
+    const runtimes = path.join(f.home, ".pi/paseo-bridge/runtimes");
+    await fs.mkdir(runtimes, { recursive: true, mode: 0o700 });
+    await fs.writeFile(
+      path.join(runtimes, "worker.json"),
+      JSON.stringify({
+        agentId: "reaped-worker",
+        pid: process.pid,
+        processStartToken: (await readPiProcessIdentity(String(process.pid))).startToken,
+      }),
+      { mode: 0o600 },
+    );
+    assert.equal(await f.topology.closeAgent("reaped-worker", workspaceId), false);
+    await fs.unlink(path.join(runtimes, "worker.json"));
+    for (const confirmation of [false, undefined]) {
+      f.options.archiveAgent = async () => confirmation;
+      await assert.rejects(f.topology.closeAgent("reaped-worker", workspaceId));
+      assert.ok((await savedAgents(f)).includes("reaped-worker"));
+    }
+    f.options.archiveAgent = (id, workspace) => manager.archiveMissingTmuxAgent(id, workspace);
+    const before = structuredClone(f.current);
+    f.current.panes.splice(1, 0, worker);
+    const result = await archiveAgentCommand(
+      { agentManager: manager, agentStorage: storage, logger, topology: f.topology },
+      "reaped-worker",
+    );
+    assert.equal(result.record.id, "reaped-worker");
+    assert.equal((await storage.get("reaped-worker")).archivedAt, result.archivedAt);
+    assert.deepEqual(await savedAgents(f), []);
+    assert.deepEqual(f.current, before);
+    assert.deepEqual(f.calls, []);
+  });
+}
+
 test("missing-pane explicit archive refusal retains binding while legacy void callback remains compatible", async (t) => {
   const f = await fixture(t);
   f.current.panes[1].agentId = "missing-pi";
