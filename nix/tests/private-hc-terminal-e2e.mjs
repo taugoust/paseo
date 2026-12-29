@@ -491,6 +491,7 @@ async function start(file, args, ready) {
 }
 const cleanupErrors = [];
 let client, rootPane, failure, worker, jobs, job, callWorker, workers, nativeBackend;
+let jobReaped = false;
 const startedAt = performance.now();
 const cpuStartedAt = process.cpuUsage();
 try {
@@ -524,6 +525,22 @@ try {
       .replace(
         "      const pauseBeforeOutcome =",
         `      if (source.includes("PARITY_ROOT") && !process.env.PI_TUI_WORKER_MANIFEST && !results.some((r: any) => r.toolName === "subagent")) content = [{ type: "toolCall", id: "parity-worker", name: "subagent", arguments: { task: "RUN_LOCAL_JOB", model: "harness-test/mock:off", background: true, displayName: "Parity worker", worktree: false, acceptance: ["Start the offline job"] } }];\n      const pauseBeforeOutcome =`,
+      )
+      .replace(
+        "      const message = {",
+        `      const userIndex = context.messages.findLastIndex((entry: any) => entry.role === "user");
+      const userContent = context.messages[userIndex]?.content;
+      const userText = typeof userContent === "string" ? userContent : (userContent ?? []).filter((block: any) => block.type === "text").map((block: any) => block.text).join("\\n");
+      const jobControl = /^PRIVATE_JOB_(CANCEL|REAP) (job-[a-z0-9]+)$/.exec(userText);
+      if (process.env.PI_TUI_WORKER_MANIFEST && jobControl) {
+        const action = jobControl[1].toLowerCase();
+        const result = context.messages.slice(userIndex + 1).find((entry: any) => entry.role === "toolResult" && entry.toolName === "background_job");
+        if (result?.isError) throw new Error("Public job control failed: " + JSON.stringify(result));
+        content = result
+          ? [{ type: "text", text: "ACK_PRIVATE_JOB_" + jobControl[1] }]
+          : [{ type: "toolCall", id: "parity-job-" + action, name: "background_job", arguments: { action, job_id: jobControl[2] } }];
+      }
+      const message = {`,
       )
       .replace(
         'yield { type: "start", partial: message };',
@@ -926,10 +943,12 @@ export default async (pi) => {
       "utf8",
     ),
   );
-  const listing = await callHarnessReadOnly(descriptor, "jobs.list", {
-    sessionId: workerRuntime.sessionId,
-    limit: 10,
-  });
+  const listPublicJobs = () =>
+    callHarnessReadOnly(descriptor, "jobs.list", {
+      sessionId: workerRuntime.sessionId,
+      limit: 10,
+    });
+  const listing = await listPublicJobs();
   assert.equal(listing.items.find((item) => item.jobId === job).terminalId, ids[2]);
   async function attach(terminalId, input, expected) {
     let output = "",
@@ -1046,8 +1065,56 @@ export default async (pi) => {
     "Parity renamed",
   );
   assert.equal(await nativeName(), "Parity renamed");
-  assert.equal((await client.killTerminal(ids[1])).success, true);
+  // Ordinary running jobs must veto archive without cancellation or loss of the worker.
+  const refusedClose = await client.killTerminal(ids[1]);
+  const workerAliveAfterRefusal = await workerRunning(worker);
+  const jobAfterRefusal = (await listPublicJobs()).items.find((item) => item.jobId === job);
+  await writeFile(
+    join(root, "worker-close-running-job.json"),
+    JSON.stringify({ response: refusedClose, workerAliveAfterRefusal, jobAfterRefusal }, null, 2),
+  );
+  assert.equal(refusedClose.success, false);
+  assert.match(refusedClose.error, /active\/starting or adopted background jobs/i);
+  assert(refusedClose.error.includes(job));
+  assert.equal(workerAliveAfterRefusal, true);
+  assert.equal(jobAfterRefusal.status, "running");
+  await waitTerminals((rows) => ids.every((id) => rows.some((row) => row.id === id)));
+  // Public Pi tool calls perform the explicit cancel/reap. Each chatInput waits for
+  // the real turn_completed event and saved ACK before the next operation.
+  await chatInput(workerAgent, ids[1], `PRIVATE_JOB_CANCEL ${job}`, "ACK_PRIVATE_JOB_CANCEL");
+  const cancelledJob = (await listPublicJobs()).items.find((item) => item.jobId === job);
+  assert.equal(cancelledJob.status, "cancelled");
+  await chatInput(workerAgent, ids[1], `PRIVATE_JOB_REAP ${job}`, "ACK_PRIVATE_JOB_REAP");
+  assert.equal(
+    (await listPublicJobs()).items.some((item) => item.jobId === job),
+    false,
+  );
+  jobReaped = true;
+  assert.equal(await workerRunning(worker), true);
+  const closedWorker = await client.killTerminal(ids[1]);
+  await writeFile(
+    join(root, "worker-close-after-job-reap.json"),
+    JSON.stringify(closedWorker, null, 2),
+  );
+  assert.equal(closedWorker.success, true);
   assert.equal(await workerRunning(worker), false);
+  const archivedWorker = (await client.fetchAgent(workerAgent.id)).agent;
+  assert.equal(archivedWorker.status, "closed");
+  assert.equal(typeof archivedWorker.archivedAt, "string");
+  await waitTerminals((rows) => !rows.some((row) => [ids[1], ids[2]].includes(row.id)));
+  const afterWorkerClose = await nativeBackend.snapshot(nativeSocket);
+  assert.equal(
+    afterWorkerClose.panes.some((pane) => nativeIds.slice(1).includes(pane.id)),
+    false,
+  );
+  assert.equal(
+    afterWorkerClose.panes.some((pane) => pane.id === rootPane),
+    true,
+  );
+  await writeFile(
+    join(root, "native-after-worker-close.json"),
+    JSON.stringify(afterWorkerClose, null, 2),
+  );
   worker = undefined;
   await client.archiveAgent(rootAgent.id);
   await waitTerminals((rows) => ids.every((id) => !rows.some((row) => row.id === id)));
@@ -1071,7 +1138,14 @@ export default async (pi) => {
     await readFile(workerAgent.persistence.nativeHandle, "utf8"),
     /ACK_PRIVATE_RENAME_WORKER/,
   );
-  assert.equal((await jobs.get(job)).status, "cancelled");
+  assert.match(
+    await readFile(workerAgent.persistence.nativeHandle, "utf8"),
+    /ACK_PRIVATE_JOB_CANCEL/,
+  );
+  assert.match(
+    await readFile(workerAgent.persistence.nativeHandle, "utf8"),
+    /ACK_PRIVATE_JOB_REAP/,
+  );
   await client.close();
   client = undefined;
   console.log(
@@ -1102,7 +1176,7 @@ export default async (pi) => {
   await writeFile(join(root, "failure.txt"), error.stack ?? String(error));
 } finally {
   if (client) await client.close().catch((error) => cleanupErrors.push(error));
-  if (job && jobs) await jobs.cancel(job).catch((error) => cleanupErrors.push(error));
+  if (job && jobs && !jobReaped) await jobs.cancel(job).catch((error) => cleanupErrors.push(error));
   if (worker && workers) {
     await callWorker(worker, { operation: "cancel" }).catch((error) => cleanupErrors.push(error));
     await workers.reap(worker).catch((error) => cleanupErrors.push(error));
