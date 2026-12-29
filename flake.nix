@@ -53,11 +53,13 @@
           license = (builtins.fromJSON (builtins.readFile ./package.json)).license;
         in
         {
-          terminal-topology = pkgs.callPackage ./nix/terminal-check.nix { paseo = packages.paseo; };
           license-metadata =
             assert packages.paseo.meta.license.spdxId == license;
             assert packages.desktop.meta.license.spdxId == license;
             pkgs.runCommand "paseo-license-metadata" { } "touch $out";
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          terminal-topology = pkgs.callPackage ./nix/terminal-check.nix { paseo = packages.paseo; };
         }
       );
 

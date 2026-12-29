@@ -432,6 +432,45 @@ test("import uses real schema, is idempotent, agent panes never get terminal res
   assert.equal(JSON.stringify(index).includes("token"), false);
 });
 
+test("hc discovery ignores unmanaged runtimes without adopting or inspecting their terminals", async (t) => {
+  const { readManagedHc } = await import(
+    pathToFileURL(path.join(install, "packages/server/dist/server/server/managed-hc-topology.js"))
+      .href
+  );
+  const home = await fs.mkdtemp(path.join(tmpdir(), "paseo-unmanaged-hc-"));
+  const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = path.join(home, "agent");
+  const directory = path.join(home, ".pi/paseo-bridge/runtimes");
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  await fs.writeFile(
+    path.join(directory, "root.json"),
+    JSON.stringify({
+      managed: false,
+      sessionFile: "/not-a-worker/session.jsonl",
+      presentation: { backend: "hc", socketPath: "/not-a-managed-core", address: "t1", herdr: {} },
+    }),
+    { mode: 0o600 },
+  );
+  assert.deepEqual(
+    await readManagedHc(
+      () => assert.fail("unmanaged runtime inspected"),
+      new Map(),
+      (error) => {
+        throw error;
+      },
+    ),
+    [],
+  );
+});
+
 test("managed hc groups use shared IDs and local attach close cannot mutate hosted work", async (t) => {
   const { hcTerminalId, herdrProjectId, herdrWorkspaceId } = await import(
     pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))

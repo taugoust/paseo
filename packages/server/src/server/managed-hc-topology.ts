@@ -30,7 +30,11 @@ export async function readPrivateRecord(file: string) {
     if (directory === path.dirname(directory)) break;
   }
   const directory = await fs.lstat(path.dirname(file));
-  if (directory.uid !== process.getuid!() || (directory.mode & 0o077) !== 0)
+  if (
+    !directory.isDirectory() ||
+    directory.uid !== process.getuid!() ||
+    (directory.mode & 0o077) !== 0
+  )
     throw new Error("Managed launch directory must be private");
   const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
@@ -60,41 +64,58 @@ async function readWorkers(observe: Observe, readOwner: ReadOwner): Promise<Mana
   const runtimes = path.join(homedir(), ".pi", "paseo-bridge", "runtimes");
   for (const file of await records(runtimes)) {
     if (!file.endsWith(".json")) continue;
-    const record = await readPrivateRecord(path.join(runtimes, file));
-    const ref: TerminalPresentation | undefined = record.presentation;
-    if (record.lifecycle === "reaped" || ref?.backend !== "hc" || !ref.herdr) continue;
-    const manifest = await readPrivateRecord(
-      path.join(path.dirname(record.sessionFile), "manifest.json"),
-    );
-    const placement = manifest.placement;
-    if (
-      placement?.backend !== "hc" ||
-      placement.socketPath !== ref.socketPath ||
-      placement.paneId !== ref.address
-    )
-      throw new Error("Managed hc runtime does not match its worker manifest");
-    const owner = await readOwner(String(record.pid));
-    if (
-      !owner ||
-      ["Z", "X", "x"].includes(owner.state) ||
-      record.processStartToken !== owner.startToken
-    )
-      continue;
-    const terminal = (await observe(ref.socketPath)).find((item) => item.address === ref.address);
-    if (!terminal || terminal.state !== "live") continue;
-    if (
-      terminal.labels["pi.worker.nonce"] !== placement.ownershipNonce ||
-      terminal.labels["pi.worker.group"] !== manifest.groupId
-    )
-      throw new Error("Managed hc terminal does not match its launch labels");
-    panes.push({
-      presentation: ref,
-      cwd: record.cwd,
-      name: manifest.childId,
-      ...(typeof record.agentId === "string" ? { agentId: record.agentId } : {}),
-    });
+    const pane = await readWorker(path.join(runtimes, file), observe, readOwner);
+    if (pane) panes.push(pane);
   }
   return panes;
+}
+
+async function readWorker(
+  file: string,
+  observe: Observe,
+  readOwner: ReadOwner,
+): Promise<ManagedHcPane | undefined> {
+  const record = await readPrivateRecord(file);
+  const ref: TerminalPresentation | undefined = record.presentation;
+  if (
+    record.managed !== true ||
+    record.lifecycle === "reaped" ||
+    ref?.backend !== "hc" ||
+    !ref.herdr
+  )
+    return undefined;
+  const manifest = await readPrivateRecord(
+    path.join(path.dirname(record.sessionFile), "manifest.json"),
+  );
+  const placement = manifest.placement;
+  if (
+    manifest.runtimeId !== record.runtimeId ||
+    manifest.sessionFile !== record.sessionFile ||
+    placement?.backend !== "hc" ||
+    placement.socketPath !== ref.socketPath ||
+    placement.paneId !== ref.address
+  )
+    throw new Error("Managed hc runtime does not match its worker manifest");
+  const owner = await readOwner(String(record.pid));
+  if (
+    !owner ||
+    ["Z", "X", "x"].includes(owner.state) ||
+    record.processStartToken !== owner.startToken
+  )
+    return undefined;
+  const terminal = (await observe(ref.socketPath)).find((item) => item.address === ref.address);
+  if (!terminal || terminal.state !== "live") return undefined;
+  if (
+    terminal.labels["pi.worker.nonce"] !== placement.ownershipNonce ||
+    terminal.labels["pi.worker.group"] !== manifest.groupId
+  )
+    throw new Error("Managed hc terminal does not match its launch labels");
+  return {
+    presentation: ref,
+    cwd: record.cwd,
+    name: manifest.childId,
+    ...(typeof record.agentId === "string" ? { agentId: record.agentId } : {}),
+  };
 }
 
 async function readJobs(observe: Observe): Promise<ManagedHcPane[]> {
@@ -151,17 +172,18 @@ async function refreshViewers(
   warn: (error: unknown) => void,
 ) {
   const placement = new HerdrPlacement("hc");
-  const epochs = new Map<string, Promise<string>>();
+  const sockets = [...new Set(panes.map((pane) => pane.presentation.herdr!.socketPath))];
+  const observations = await Promise.allSettled(
+    sockets.map((socket) => fs.stat(socket, { bigint: true })),
+  );
+  const epochs = new Map(sockets.map((socket, index) => [socket, observations[index]!]));
   for (const pane of panes) {
     const ref = pane.presentation.herdr!;
     const old = previous.get(hcTerminalId(pane.presentation))?.presentation.herdr;
     try {
-      let epoch = epochs.get(ref.socketPath);
-      if (!epoch) {
-        epoch = fs.stat(ref.socketPath, { bigint: true }).then((stat) => stat.ino.toString());
-        epochs.set(ref.socketPath, epoch);
-      }
-      if ((await epoch) !== ref.socketInode) continue;
+      const observation = epochs.get(ref.socketPath)!;
+      if (observation.status === "rejected") throw observation.reason;
+      if (observation.value.ino.toString() !== ref.socketInode) continue;
       const current = await placement.locatePane(ref.socketPath, ref.paneId);
       pane.presentation = {
         ...pane.presentation,

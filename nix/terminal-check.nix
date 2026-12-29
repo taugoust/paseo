@@ -1,7 +1,7 @@
 { pkgs, paseo }:
 let
   checked = paseo.overrideAttrs (old: {
-    nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.tmux ];
+    nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.tmux pkgs.gitMinimal ];
     postBuild = (old.postBuild or "") + ''
       npm run typecheck:server
       npm run lint -- packages/server/src/server/tmux-topology.ts packages/server/src/server/managed-hc-topology.ts packages/server/src/server/agent/lifecycle-command.ts

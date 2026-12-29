@@ -342,7 +342,7 @@ export async function readSnapshot(
         pane.exited === true ? "1" : "0",
         pane.command ?? "",
       ];
-      if (f.length !== 18 || !/^@\d+$/.test(f[1]!) || !/^%\d+$/.test(f[3]!))
+      if (!/^@\d+$/.test(f[1]!) || !/^%\d+$/.test(f[3]!))
         throw new Error("Invalid tmux pane snapshot");
       const owner = await classifyPaneOwner(
         { command: f[5]!, pid: f[8], agentId: f[9], startToken: f[10] },
@@ -1772,7 +1772,7 @@ export class TmuxTopology {
       )
     );
   }
-  isHcWorkspace(workspaceId: string | undefined): boolean {
+  isHcWorkspace(workspaceId: string | null | undefined): boolean {
     return workspaceId?.startsWith("wks_herdr_") === true;
   }
   private async reconcileHc() {

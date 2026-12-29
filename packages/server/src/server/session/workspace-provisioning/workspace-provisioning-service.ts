@@ -176,7 +176,9 @@ export function createWorkspaceProvisioningService(deps: {
       topology &&
       (!input.requestedWorkspaceId || !topology.hasWorkspace(input.requestedWorkspaceId))
     ) {
-      throw new Error("Import requires an explicit projected topology workspaceId");
+      throw new Error(
+        `Import requires an explicit projected ${input.requestedWorkspaceId?.startsWith("wks_herdr_") ? "hc/Herdr" : "tmux"} workspaceId`,
+      );
     }
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
