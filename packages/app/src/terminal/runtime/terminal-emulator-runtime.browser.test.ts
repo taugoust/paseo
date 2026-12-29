@@ -787,7 +787,7 @@ describe("terminal emulator runtime in a real browser", () => {
     { name: "DECRQM-?", bytes: "\x1b[?1$p" },
     { name: "DECRQM-?2031", bytes: "\x1b[?2031$p" },
     { name: "DECRQSS", bytes: "\x1bP$qm\x1b\\" },
-    { name: "OSC-10-foreground-color", bytes: "\x1b]10;?\x07" },
+    { name: "OSC-10-foreground-color", bytes: "\x1b]10;?;?;?\x07\x1b]10;#fff;?\x1b\\" },
     { name: "OSC-11-background-color", bytes: "\x1b]11;?\x07" },
     { name: "OSC-12-cursor-color", bytes: "\x1b]12;?\x07" },
     { name: "OSC-4-palette-color", bytes: "\x1b]4;0;?\x07\x1b]4;15;?\x07" },
@@ -797,11 +797,11 @@ describe("terminal emulator runtime in a real browser", () => {
 
     await waitFor({ predicate: () => mounted.sizes.length > 0 });
 
-    mounted.runtime.write({ data: terminalOutput(bytes) });
-    await nextFrame();
-    await nextFrame();
-
-    expect(mounted.inputs).toEqual([]);
+    await new Promise<void>((onCommitted) =>
+      mounted.runtime.write({ data: terminalOutput(bytes), onCommitted }),
+    );
+    typeText(mounted, "typed");
+    expect(mounted.inputs).toEqual(["typed"]);
   });
 
   // The daemon owns DEC 2031: it sends one ESC[?997;Nn per palette switch. A browser
