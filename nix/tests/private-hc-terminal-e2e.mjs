@@ -44,7 +44,7 @@ const env = {
   PI_PASEO_BRIDGE_NO_TITLE: "1",
   PASEO_CLI: paseo,
   PI_REAL_BIN: pi,
-  PASEO_TMUX_TOPOLOGY: "1",
+  PASEO_TERMINAL_TOPOLOGY: "1",
   TMUX_TMPDIR: join(root, "tmp"),
   PASEO_TMUX_SOCKETS: JSON.stringify([join(root, "tmux.sock")]),
   PASEO_TMUX_DEFAULT_SOCKET: join(root, "tmux.sock"),

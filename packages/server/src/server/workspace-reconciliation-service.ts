@@ -4,6 +4,7 @@ import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import pLimit from "p-limit";
+import { isTopologyId } from "./terminal-topology-id.js";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type pino from "pino";
 import type {
@@ -559,7 +560,7 @@ export class WorkspaceReconciliationService {
   }
 
   private async reconcileProject(input: ProjectReconciliationInput): Promise<void> {
-    if (input.project.projectId.startsWith("prj_tmux_")) return;
+    if (isTopologyId(input.project.projectId, "prj")) return;
     const { siblings, currentGit, readCheckout, changes } = input;
     const workspaceCheckouts = await Promise.all(
       siblings.map(async (workspace) => {

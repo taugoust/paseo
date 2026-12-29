@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { getTmuxTopology } from "../tmux-topology.js";
+import { getTmuxTopology, isTopologyId } from "../tmux-topology.js";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
@@ -242,7 +242,7 @@ export function createWorkspaceArchive(
         const descriptor = await resolveWorkspaceBackingDescriptor(record, dependencies);
         const { backing } = createBackingFromDescriptor(descriptor, dependencies);
         const willDispose =
-          !(getTmuxTopology() && workspaceId.startsWith("wks_tmux_")) &&
+          !(getTmuxTopology() && isTopologyId(workspaceId, "wks")) &&
           backing.ownedByPaseo &&
           (await isBackingUnreferenced(activeWorkspaces, backing.path, inspectedSet, dependencies));
         const warnings = await runArchiveChecks(
@@ -265,12 +265,10 @@ export function createWorkspaceArchive(
       throw new WorkspaceArchiveCanceledError(new Date().toISOString());
     }
     const topology = getTmuxTopology();
-    if (request.scope.kind === "workspace" && topology?.isHcWorkspace(request.scope.workspaceId))
-      throw new Error("Managed hc workspaces are archived by their harness owner");
     if (
       topology &&
       request.scope.kind === "workspace" &&
-      request.scope.workspaceId.startsWith("wks_tmux_")
+      isTopologyId(request.scope.workspaceId, "wks")
     ) {
       const workspaceId = request.scope.workspaceId;
       if (!request.force) {

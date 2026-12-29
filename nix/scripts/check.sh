@@ -7,7 +7,7 @@ pi_dist="$server_dist/agent/providers/pi"
 
 # Generic fixture daemons must not inspect the builder's live tmux session. Dedicated tmux tests
 # opt in with their own isolated fixture environment.
-export PASEO_TMUX_TOPOLOGY=0
+export PASEO_TERMINAL_TOPOLOGY=0
 
 export PASEO_BUILD="$build"
 export PASEO_INSTALL="$build"
