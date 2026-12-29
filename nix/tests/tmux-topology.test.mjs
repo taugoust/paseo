@@ -279,14 +279,14 @@ async function fixture(t) {
 
 test("new topology activation is Linux-only even when explicitly enabled", async (t) => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform");
-  const enabled = process.env.PASEO_TMUX_TOPOLOGY;
+  const enabled = process.env.PASEO_TERMINAL_TOPOLOGY;
   t.after(() => {
     Object.defineProperty(process, "platform", platform);
-    if (enabled === undefined) delete process.env.PASEO_TMUX_TOPOLOGY;
-    else process.env.PASEO_TMUX_TOPOLOGY = enabled;
+    if (enabled === undefined) delete process.env.PASEO_TERMINAL_TOPOLOGY;
+    else process.env.PASEO_TERMINAL_TOPOLOGY = enabled;
   });
   Object.defineProperty(process, "platform", { value: "darwin" });
-  process.env.PASEO_TMUX_TOPOLOGY = "1";
+  process.env.PASEO_TERMINAL_TOPOLOGY = "1";
   assert.equal(await startTmuxTopology({}), undefined);
 });
 

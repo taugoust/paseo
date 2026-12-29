@@ -1576,7 +1576,7 @@ export class TmuxTopology {
   }
 }
 export async function startTmuxTopology(options: Options): Promise<TmuxTopology | undefined> {
-  if (process.platform !== "linux" || process.env.PASEO_TMUX_TOPOLOGY !== "1") return undefined;
+  if (process.platform !== "linux" || process.env.PASEO_TERMINAL_TOPOLOGY !== "1") return undefined;
   active = new TmuxTopology({ backends: await topologyBackends(), ...options });
   await active.start();
   return active;
