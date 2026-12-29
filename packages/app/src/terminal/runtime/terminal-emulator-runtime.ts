@@ -668,7 +668,9 @@ export class TerminalEmulatorRuntime {
       );
       terminal.parser.registerDcsHandler({ intermediates: "$", final: "q" }, () => true);
       for (const code of [10, 11, 12]) {
-        terminal.parser.registerOscHandler(code, (data) => data.trim() === "?");
+        terminal.parser.registerOscHandler(code, (data) =>
+          data.split(";").some((spec) => spec.trim() === "?"),
+        );
       }
       // OSC 4 carries "index;spec" pairs. A pair whose spec is "?" is a palette query;
       // pairs that set colors still reach xterm when the sequence has no query.
