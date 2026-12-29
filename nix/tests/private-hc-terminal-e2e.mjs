@@ -437,16 +437,44 @@ try {
     projects.projects.find((project) => project.projectId === projectId).projectId,
     projectId,
   );
-  const terminals = (await client.listTerminals(undefined, undefined, { workspaceId })).terminals;
-  assert.equal(
-    terminals.find((terminal) => terminal.id === jobTerminalId).workspaceId,
-    workspaceId,
-  );
   const workerTerminal = hcTerminalId({
     backend: "hc",
     socketPath: worker.placement.socketPath,
     address: worker.placement.paneId,
   });
+  const { HcTerminal } = await import(
+    pathToFileURL(join(installed, "node_modules/@taugoust/pi-terminal/dist/hc.js"))
+  );
+  const hc = await HcTerminal.discover({ socketPath: env.HC_SOCKET });
+  let terminals, firstProjection, latestProjection;
+  try {
+    terminals = await changed(env.PASEO_HOME, async () => {
+      const scoped = (await client.listTerminals(undefined, undefined, { workspaceId })).terminals;
+      latestProjection = {
+        request: { workspaceId },
+        terminals: scoped,
+        allTerminals: (await client.listTerminals()).terminals,
+        launchPresentation: (await store.readLaunch(job)).presentation,
+        workerPlacement: worker.placement,
+        hc: (await hc.list()).map(({ address, labels }) => ({ address, labels })),
+      };
+      firstProjection ??= latestProjection;
+      return [jobTerminalId, workerTerminal].every((id) =>
+        scoped.some((terminal) => terminal.id === id && terminal.workspaceId === workspaceId),
+      )
+        ? scoped
+        : undefined;
+    });
+  } finally {
+    await writeFile(
+      join(root, "projection-attach.txt"),
+      JSON.stringify({ first: firstProjection, latest: latestProjection }, null, 2),
+    );
+  }
+  assert.equal(
+    terminals.find((terminal) => terminal.id === jobTerminalId).workspaceId,
+    workspaceId,
+  );
   assert.equal(
     terminals.find((terminal) => terminal.id === workerTerminal).workspaceId,
     workspaceId,
