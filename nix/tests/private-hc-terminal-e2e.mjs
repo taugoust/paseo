@@ -471,6 +471,9 @@ try {
   });
   const providerFile = join(root, "producer/subagent/tui-worker-test-provider.ts");
   const providerText = await readFile(providerFile, "utf8");
+  const renameWorkerInput = "PRIVATE_RENAME_WORKER";
+  const renamedWorkerTitle = "Parity renamed worker";
+  const renamedWorkerAlias = "parity-renamed-worker";
   run("mkfifo", [join(root, "job-release")]);
   await writeFile(
     providerFile,
@@ -481,7 +484,7 @@ try {
       )
       .replace(
         JSON.stringify("Deterministic completed task."),
-        'source.includes("PRIVATE_ATTACH_INPUT") ? "ACK_PRIVATE_ATTACH_INPUT" : "Deterministic completed task."',
+        `source.includes(${JSON.stringify(renameWorkerInput)}) ? "ACK_PRIVATE_RENAME_WORKER" : source.includes("PRIVATE_ATTACH_INPUT") ? "ACK_PRIVATE_ATTACH_INPUT" : "Deterministic completed task."`,
       )
       .replace(
         'source.includes("RUN_LOCAL_JOB") &&',
@@ -562,6 +565,10 @@ try {
 import { writeFile } from 'node:fs/promises';
 export default async (pi) => {
   await provider(pi); let rootTui = false;
+  // Public Pi naming API: same session_info_changed route as /name, not backend mutation.
+  pi.on('input', (event) => {
+    if(process.env.PI_TUI_WORKER_MANIFEST && event.text === ${JSON.stringify(renameWorkerInput)}) pi.setSessionName(${JSON.stringify(renamedWorkerTitle)});
+  });
   pi.on('session_start', (_event, ctx) => { rootTui = ctx.hasUI && !process.env.PI_TUI_WORKER_MANIFEST; if(rootTui) pi.setSessionName('Parity root'); });
   pi.on('resources_discover', async () => { if(rootTui) await writeFile(${JSON.stringify(join(root, "root-ready"))},'ready'); });
 }`,
@@ -908,17 +915,14 @@ export default async (pi) => {
       await writeFile(join(root, `${terminalId}-attach.txt`), output);
     }
   }
-  for (const [agent, id] of [
-    [rootAgent, ids[0]],
-    [workerAgent, ids[1]],
-  ]) {
+  async function chatInput(agent, id, input, acknowledgement) {
     let completed,
       sawAck = false;
     const chatDone = new Promise((resolve) => {
       completed = resolve;
     });
     const chat = client.subscribeAgentTimeline(agent.id, (message) => {
-      sawAck ||= JSON.stringify(message).includes("ACK_PRIVATE_ATTACH_INPUT");
+      sawAck ||= JSON.stringify(message).includes(acknowledgement);
       if (
         message.type === "agent_stream" &&
         message.payload.event.type === "turn_completed" &&
@@ -928,15 +932,20 @@ export default async (pi) => {
     });
     try {
       await chat.ready;
-      await attach(id, "PRIVATE_ATTACH_INPUT\r", "ACK_PRIVATE_ATTACH_INPUT");
+      await attach(id, `${input}\r`, acknowledgement);
       await within(chatDone, `Chat ${agent.id} did not finish its terminal-input turn`);
       const timeline = await client.fetchAgentTimeline(agent.id);
-      assert.match(JSON.stringify(timeline), /PRIVATE_ATTACH_INPUT/);
-      assert.match(JSON.stringify(timeline), /ACK_PRIVATE_ATTACH_INPUT/);
+      assert(JSON.stringify(timeline).includes(input));
+      assert(JSON.stringify(timeline).includes(acknowledgement));
     } finally {
       await chat.release();
     }
   }
+  for (const [agent, id] of [
+    [rootAgent, ids[0]],
+    [workerAgent, ids[1]],
+  ])
+    await chatInput(agent, id, "PRIVATE_ATTACH_INPUT", "ACK_PRIVATE_ATTACH_INPUT");
   // Background jobs retain their normal read-only output follower on both backends.
   await attach(ids[2], "", "child-job-marker");
   assert.equal(await workerRunning(worker), true);
@@ -948,6 +957,30 @@ export default async (pi) => {
     "parity-worker",
   );
   await client.fetchWorkspaces({ filter: { includeBackground: true }, subscribe: {} });
+  // Rename the live worker through its Pi input/API, then observe normal alias projection.
+  const workerNative = nativeBefore.panes.find((pane) => pane.id === nativeIds[1]);
+  const workerAliasChanged = changed(env.PASEO_HOME, async () => {
+    const pane = (await nativeBackend.snapshot(nativeSocket)).panes.find(
+      (row) => row.id === nativeIds[1],
+    );
+    return pane?.title === renamedWorkerAlias && pane.containerName === renamedWorkerAlias && pane;
+  });
+  const workerTitleChanged = waitAgent(workerAgent.persistence.nativeHandle, renamedWorkerTitle);
+  const workerWorkspaceChanged = waitWorkspaceName(workerAgent.workspaceId, renamedWorkerTitle);
+  const [renamedAgent, renamedWorkspace, renamedPane] = await Promise.all([
+    workerTitleChanged,
+    workerWorkspaceChanged,
+    workerAliasChanged,
+    chatInput(workerAgent, ids[1], renameWorkerInput, "ACK_PRIVATE_RENAME_WORKER"),
+  ]);
+  assert.equal(renamedAgent.id, workerAgent.id);
+  assert.equal(renamedWorkspace.id, workerAgent.workspaceId);
+  assert.equal(renamedWorkspace.title, renamedWorkerTitle);
+  assert.equal(renamedWorkspace.projectId, rootWorkspace.projectId);
+  assert.equal(renamedPane.containerId, workerNative.containerId);
+  assert.equal(renamedPane.sessionId, workerNative.sessionId);
+  assert.equal(await workerRunning(worker), true);
+  await writeFile(join(root, "native-worker-renamed.json"), JSON.stringify(renamedPane, null, 2));
   const renameNative = (title) =>
     nativeBackend.setTitle(nativeSocket, { kind: "container", id: rootNative.containerId }, title);
   const nativeName = async () =>
@@ -987,6 +1020,10 @@ export default async (pi) => {
   assert.match(
     await readFile(workerAgent.persistence.nativeHandle, "utf8"),
     /ACK_PRIVATE_ATTACH_INPUT/,
+  );
+  assert.match(
+    await readFile(workerAgent.persistence.nativeHandle, "utf8"),
+    /ACK_PRIVATE_RENAME_WORKER/,
   );
   assert.equal((await jobs.get(job)).status, "cancelled");
   await client.close();
