@@ -452,6 +452,13 @@ test("registered Herdr Pi and hc job viewer classify from private records; the P
   assert.deepEqual(owners, ["root-agent"]);
   await fs.writeFile(unitState, "inactive\n");
   assert.equal((await readSnapshot(socket, herdr)).panes[1].backgroundJob, false);
+  // A Pi on a bridge without presentations, or with its pane gone, is never auto-archived.
+  await record(path.join(f.home, ".pi/paseo-bridge/runtimes"), "root.json", {
+    agentId: "root-agent",
+    pid: process.pid,
+    processStartToken: owner,
+  });
+  await f.topology.reconcile();
   state.panes = [];
   await f.topology.reconcile();
   assert.deepEqual(archived, []);

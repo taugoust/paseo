@@ -50,7 +50,8 @@ export interface RuntimeRecord {
   agentId?: unknown;
   pid: number;
   processStartToken: string;
-  presentation: TerminalPresentation;
+  /** Absent from bridges older than the shared topology; such a Pi shows as a plain pane. */
+  presentation?: TerminalPresentation | null;
   managed?: unknown;
 }
 
@@ -62,13 +63,13 @@ export interface ManagedPane {
 
 export const runtimeDirectory = () => path.join(homedir(), ".pi", "paseo-bridge", "runtimes");
 
-/** Live bridge runtimes with a recorded presentation. A live owner proves nothing about its pane. */
+/** Bridge runtimes with a live owner. A live owner proves nothing about its pane. */
 export async function readLiveRuntimes(readOwner: ReadOwner): Promise<RuntimeRecord[]> {
   const live: RuntimeRecord[] = [];
   for (const file of await records(runtimeDirectory())) {
     if (!file.endsWith(".json")) continue;
     const record = await readPrivateRecord(path.join(runtimeDirectory(), file));
-    if (record.lifecycle === "reaped" || !record.presentation) continue;
+    if (record.lifecycle === "reaped") continue;
     const owner = await readOwner(String(record.pid));
     if (
       owner &&
@@ -90,7 +91,7 @@ export async function readManagedPanes(
 ): Promise<Map<string, ManagedPane>> {
   const classes = new Map<string, ManagedPane>();
   for (const record of await readLiveRuntimes(readOwner)) {
-    const id = presentationTerminalId(record.presentation);
+    const id = record.presentation && presentationTerminalId(record.presentation);
     if (!id || !observed.has(id)) continue;
     const managed: ManagedPane = { managed: record.managed === true };
     if (typeof record.agentId === "string") managed.agentId = record.agentId;

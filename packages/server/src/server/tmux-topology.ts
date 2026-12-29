@@ -1363,8 +1363,12 @@ export class TmuxTopology {
     receipt: AgentPane | undefined,
     snapshot: Snapshot,
   ): Promise<boolean> {
-    // The bridge's archive hook ends a registered Pi normally and closes its leftover pane.
-    if (snapshot.panes.some((pane) => pane.agent && pane.agentId === agentId)) return false;
+    // The bridge's archive hook ends a live Pi normally and closes its leftover pane.
+    if (
+      snapshot.panes.some((pane) => pane.agent && pane.agentId === agentId) ||
+      (await this.liveRuntime(agentId))
+    )
+      return false;
     // Only an unactivated history snapshot with no recorded or live pane
     // owner may use ordinary archival. Never bypass stale-owner protection.
     if (await this.retireMissingAgentPane(workspaceId, historyOnly, candidates, receipt, snapshot))
