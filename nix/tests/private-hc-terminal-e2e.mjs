@@ -503,7 +503,8 @@ try {
   const providerText = await readFile(providerFile, "utf8");
   const renameWorkerInput = "PRIVATE_RENAME_WORKER";
   const renamedWorkerTitle = "Parity renamed worker";
-  const renamedWorkerAlias = "parity-renamed-worker";
+  // Canonical native aliases retain the first two display-name words.
+  const renamedWorkerAlias = "parity-renamed";
   run("mkfifo", [join(root, "job-release")]);
   await writeFile(
     providerFile,
