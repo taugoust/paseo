@@ -4,7 +4,16 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { watch, createWriteStream } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import net from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -100,6 +109,7 @@ const port = reserve.address().port;
 assert(![6767, 16767].includes(port));
 await new Promise((resolve) => reserve.close(resolve));
 env.PASEO_LISTEN = `127.0.0.1:${port}`;
+env.PASEO_HOST = env.PASEO_LISTEN;
 await writeFile(
   join(env.PASEO_HOME, "config.json"),
   JSON.stringify({
@@ -146,15 +156,42 @@ await writeFile(
 const tmux = execFileSync("which", ["tmux"], { encoding: "utf8" }).trim();
 await writeFile(
   join(root, "bin/tmux"),
-  `#!/bin/sh\n[ "$1" != -u ] || shift\n[ "$1" = -S ] && [ "$2" = '${socket}' ] || { echo 'fixture refuses non-private tmux' >&2; exit 64; }\nexec '${tmux}' -u "$@"\n`,
+  `#!/bin/sh\n[ "$1" != -u ] || shift\n[ "$1" = -S ] && [ "$2" = '${socket}' ] || { : > '${root}/forbidden-tmux'; echo 'fixture refuses non-private tmux' >&2; exit 64; }\nexec '${tmux}' -u "$@"\n`,
   { mode: 0o700 },
 );
 env.PATH = `${root}/bin:${env.PATH}`;
-// Equivalent to env -i for this process and every child, including native workers.
+for (const name of [
+  "HOME",
+  "PASEO_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_STATE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_RUNTIME_DIR",
+  "PI_CODING_AGENT_DIR",
+  "PI_TUI_WORKER_STATE_ROOT",
+  "HC_SOCKET",
+  "HERDR_SOCKET_PATH",
+  "PASEO_TMUX_DEFAULT_SOCKET",
+])
+  assert(env[name].startsWith(`${root}/`), `${name} must be private`);
+assert.equal(env.PASEO_HOST, `127.0.0.1:${port}`);
+assert.equal(env.PASEO_TMUX_SOCKETS, JSON.stringify([socket]));
+assert.notEqual(env.HC_SESSION, "default");
 for (const key of Object.keys(process.env)) delete process.env[key];
 Object.assign(process.env, env);
+const isolated = (file, args) => [
+  "-i",
+  ...Object.entries(env).map(([key, value]) => `${key}=${value}`),
+  file,
+  ...args,
+];
 const run = (file, args = []) =>
-  execFileSync(file, args, { env, encoding: "utf8", timeout: 20000 });
+  execFileSync("env", isolated(file, args), {
+    env: { PATH: env.PATH },
+    encoding: "utf8",
+    timeout: 20000,
+  });
 const json = (file, ...args) => JSON.parse(run(file, args));
 const processes = [];
 async function within(promise, message) {
@@ -205,7 +242,10 @@ async function changed(directory, check) {
   }
 }
 async function start(file, args, ready) {
-  const child = spawn(file, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("env", isolated(file, args), {
+    env: { PATH: env.PATH },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   processes.push(child);
   let output = "";
   await within(
@@ -321,8 +361,8 @@ try {
       throw error;
     }
   });
-  const daemon = spawn(paseo, ["daemon", "run", "--home", env.PASEO_HOME], {
-    env,
+  const daemon = spawn("env", isolated(paseo, ["daemon", "run", "--home", env.PASEO_HOME]), {
+    env: { PATH: env.PATH },
     stdio: ["ignore", "pipe", "pipe"],
   });
   processes.push(daemon);
@@ -352,7 +392,10 @@ try {
       return await within(
         new Promise((resolve, reject) => {
           const inspect = (agent) => {
-            if (agent.persistence?.nativeHandle === session && agent.title === title)
+            if (
+              agent.persistence?.nativeHandle === session &&
+              (title === undefined || agent.title === title)
+            )
               resolve(agent);
           };
           unsubscribe = client.subscribe((event) => {
@@ -465,7 +508,7 @@ try {
     (
       await client.fetchAgentHistory({ filter: { includeBackground: true }, page: { limit: 50 } })
     ).entries.map((item) => item.agent);
-  const rootAgent = await waitAgent(rootSession, "Parity root");
+  const rootAgent = await waitAgent(rootSession);
   const rootWorkspace = await client.findWorkspace(rootAgent.workspaceId);
   assert(rootWorkspace.projectId);
   console.log(
@@ -507,11 +550,12 @@ try {
   callWorker = callTuiWorker;
   await workers.waitReady(worker);
   assert.equal(await workerRunning(worker), true);
+  assert.match(workerUnit(worker), /^pi-worker-[a-f0-9]{32}\.scope$/);
   assert.equal(
     run("systemctl", ["--user", "show", workerUnit(worker), "-p", "ActiveState", "--value"]).trim(),
     "active",
   );
-  const workerAgent = await waitAgent(worker.sessionFile, "Parity worker");
+  const workerAgent = await waitAgent(worker.sessionFile);
   const stateRoot = join(env.PI_CODING_AGENT_DIR, "state/background-jobs-v1");
   const { JobStore } = await load("background-job/store.js");
   const { BackgroundJobManager } = await load("background-job/manager.js");
@@ -538,7 +582,16 @@ try {
   };
   const rootRuntime = await runtimeFor(rootSession),
     workerRuntime = await runtimeFor(worker.sessionFile);
-  const launch = await changed(stateRoot, async () => (await store.readLaunch(job))?.presentation);
+  const jobLaunch = await changed(stateRoot, async () => {
+    const record = await store.readLaunch(job);
+    return record?.presentation && record;
+  });
+  assert.equal(jobLaunch.unit, `pi-job-${job}.service`);
+  const launch = jobLaunch.presentation;
+  assert.deepEqual(
+    [rootRuntime.presentation.backend, workerRuntime.presentation.backend, launch.backend],
+    backend === "herdr" ? ["herdr", "hc", "hc"] : ["tmux", "tmux", "tmux"],
+  );
   const ids = [rootRuntime.presentation, workerRuntime.presentation, launch].map(
     presentationTerminalId,
   );
@@ -547,19 +600,21 @@ try {
   );
   const { HerdrTopologyBackend, TmuxTopologyBackend } = await load("terminal/topology.js");
   const nativeBackend =
-    backend === "herdr" ? new HerdrTopologyBackend() : new TmuxTopologyBackend();
+    backend === "herdr"
+      ? new HerdrTopologyBackend({ hcExecutable: await realpath(run("which", ["hc"]).trim()) })
+      : new TmuxTopologyBackend("tmux", { utf8: true, maxBuffer: 16 * 1024 * 1024 });
   const nativeSocket = backend === "herdr" ? env.HERDR_SOCKET_PATH : socket;
   const nativeBefore = await nativeBackend.snapshot(nativeSocket);
-  const nativeIds = nativeBefore.panes
-    .filter((pane) => ids.includes(presentationTerminalId(pane.presentation)))
-    .map((pane) => pane.id);
-  assert.equal(nativeIds.length, 3);
-  await client.setWorkspaceTitle(rootAgent.workspaceId, "Parity renamed");
-  assert.equal((await client.findWorkspace(rootAgent.workspaceId)).title, "Parity renamed");
-  assert.equal(
-    (await nativeBackend.snapshot(nativeSocket)).panes.find((pane) => pane.id === rootPane)
-      .containerName,
-    "Parity renamed",
+  await writeFile(join(root, "native-before.json"), JSON.stringify(nativeBefore, null, 2));
+  const nativeIds = [rootRuntime.presentation, workerRuntime.presentation, launch].map((ref) =>
+    ref.backend === "hc" ? ref.herdr.paneId : ref.paneId,
+  );
+  assert.deepEqual(
+    nativeBefore.panes
+      .filter((pane) => nativeIds.includes(pane.id))
+      .map((pane) => pane.id)
+      .sort(),
+    [...nativeIds].sort(),
   );
   assert.equal(
     (await client.findWorkspace(workerAgent.workspaceId)).projectId,
@@ -576,8 +631,7 @@ try {
       ).length,
       1,
     );
-    await client.updateAgent(agent.id, { name: title });
-    assert.equal((await client.fetchAgent(agent.id)).agent.title, title);
+    assert.equal((await waitAgent(agent.persistence.nativeHandle, title)).title, title);
   }
   assert.equal(terminals.find((row) => row.id === ids[2]).workspaceId, workerAgent.workspaceId);
   const { harnessReadOnlyDescriptorPath } = await import(
@@ -629,6 +683,7 @@ try {
   }
   for (const id of ids.slice(0, 2))
     await attach(id, "PRIVATE_ATTACH_INPUT\r", "ACK_PRIVATE_ATTACH_INPUT");
+  // Background jobs retain their normal read-only output follower on both backends.
   await attach(ids[2], "", "child-job-marker");
   for (const agent of [rootAgent, workerAgent]) {
     const timeline = await client.fetchAgentTimeline(agent.id);
@@ -637,7 +692,14 @@ try {
   }
   assert.equal(await workerRunning(worker), true);
   assert.equal((await jobs.get(job)).status, "running");
-  await client.archiveAgent(workerAgent.id);
+  await client.setWorkspaceTitle(rootAgent.workspaceId, "Parity renamed");
+  assert.equal((await client.findWorkspace(rootAgent.workspaceId)).title, "Parity renamed");
+  assert.equal(
+    (await nativeBackend.snapshot(nativeSocket)).panes.find((pane) => pane.id === rootPane)
+      .containerName,
+    "Parity renamed",
+  );
+  assert.equal((await client.killTerminal(ids[1])).success, true);
   assert.equal(await workerRunning(worker), false);
   worker = undefined;
   await client.archiveAgent(rootAgent.id);
@@ -662,7 +724,7 @@ try {
   await client.close();
   client = undefined;
   console.log(
-    `PASS ${backend} graceful archive preserves both chats and removes all three terminals`,
+    `PASS ${backend} terminal-tab close and root archive save both chats and remove all three terminals`,
   );
   const result = {
     backend,
@@ -682,6 +744,7 @@ try {
   console.log(`PASS parity ${JSON.stringify(result)}`);
 } catch (error) {
   failure = error;
+  await writeFile(join(root, "failure.txt"), error.stack ?? String(error));
 } finally {
   if (client) await client.close().catch((error) => cleanupErrors.push(error));
   if (job && jobs) await jobs.cancel(job).catch((error) => cleanupErrors.push(error));
@@ -705,6 +768,11 @@ try {
     }
   }
   for (const child of processes) child.kill("SIGTERM");
+  assert.equal(
+    (await readdir(root)).includes("forbidden-tmux"),
+    false,
+    "A default or foreign tmux call was refused",
+  );
   console.log(`EVIDENCE=${root}`);
 }
 if (failure)
