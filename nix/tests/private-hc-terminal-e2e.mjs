@@ -379,7 +379,9 @@ try {
     `private-${nonce}`,
     "-e",
     `PS1=${shellPrompt}`,
+    // Direct argv avoids a default-shell -c hop that strips PS1.
     "/bin/sh",
+    "-i",
   ]).trim();
   const { readSnapshot, topologyId } = await import(
     pathToFileURL(join(installed, "packages/server/dist/server/server/tmux-topology.js"))
@@ -393,7 +395,7 @@ try {
     "printf 'RETAINED_%s\\n' 'TMUX_PROXY'\r",
     "RETAINED_TMUX_PROXY",
     undefined,
-    shellPrompt,
+    shellPrompt.trimEnd(),
   );
   console.log(`PASS retained tmux pane proxy ${tmuxId}`);
   const runtimeDirectory = join(env.HOME, ".pi/paseo-bridge/runtimes");
@@ -435,16 +437,44 @@ try {
     projects.projects.find((project) => project.projectId === projectId).projectId,
     projectId,
   );
-  const terminals = (await client.listTerminals(undefined, undefined, { workspaceId })).terminals;
-  assert.equal(
-    terminals.find((terminal) => terminal.id === jobTerminalId).workspaceId,
-    workspaceId,
-  );
   const workerTerminal = hcTerminalId({
     backend: "hc",
     socketPath: worker.placement.socketPath,
     address: worker.placement.paneId,
   });
+  const { HcTerminal } = await import(
+    pathToFileURL(join(installed, "node_modules/@taugoust/pi-terminal/dist/hc.js"))
+  );
+  const hc = await HcTerminal.discover({ socketPath: env.HC_SOCKET });
+  let terminals, firstProjection, latestProjection;
+  try {
+    terminals = await changed(env.PASEO_HOME, async () => {
+      const scoped = (await client.listTerminals(undefined, undefined, { workspaceId })).terminals;
+      latestProjection = {
+        request: { workspaceId },
+        terminals: scoped,
+        allTerminals: (await client.listTerminals()).terminals,
+        launchPresentation: (await store.readLaunch(job)).presentation,
+        workerPlacement: worker.placement,
+        hc: (await hc.list()).map(({ address, labels }) => ({ address, labels })),
+      };
+      firstProjection ??= latestProjection;
+      return [jobTerminalId, workerTerminal].every((id) =>
+        scoped.some((terminal) => terminal.id === id && terminal.workspaceId === workspaceId),
+      )
+        ? scoped
+        : undefined;
+    });
+  } finally {
+    await writeFile(
+      join(root, "projection-attach.txt"),
+      JSON.stringify({ first: firstProjection, latest: latestProjection }, null, 2),
+    );
+  }
+  assert.equal(
+    terminals.find((terminal) => terminal.id === jobTerminalId).workspaceId,
+    workspaceId,
+  );
   assert.equal(
     terminals.find((terminal) => terminal.id === workerTerminal).workspaceId,
     workspaceId,
@@ -506,6 +536,7 @@ try {
       resolveReady = resolve;
     });
     let inputSent = false;
+    let lastCapture = "null";
     const replay = new Promise((resolve) => {
       resolveReplay = resolve;
     });
@@ -521,26 +552,31 @@ try {
       output += new TextDecoder().decode(data);
       if (output.includes(readyPrompt)) resolveReady();
       if (inputSent && event.type === "output") {
-        void client
-          .captureTerminal(terminalId, { stripAnsi: true })
-          .then(
-            (capture) => capture.lines.join("\n").includes(expected) && resolveOutput(),
-            rejectOutput,
-          );
+        void client.captureTerminal(terminalId, { stripAnsi: true }).then(
+          (capture) => {
+            lastCapture = JSON.stringify(capture, null, 2);
+            return capture.lines.join("").includes(expected) && resolveOutput();
+          },
+          (error) => {
+            lastCapture = JSON.stringify(error, Object.getOwnPropertyNames(error), 2);
+            rejectOutput(error);
+          },
+        );
       }
     });
-    assert.equal((await subscription.ready).error, null);
-    await within(replay, `terminal ${terminalId} did not finish replay`);
-    // Replay can finish before the interactive shell starts reading input.
-    await within(ready, `terminal ${terminalId} missing prompt ${readyPrompt}`);
-    output = "";
-    client.sendTerminalInput(terminalId, { type: "resize", rows: 31, cols: 97, intent: "claim" });
-    inputSent = true;
-    client.sendTerminalInput(terminalId, { type: "input", data: input });
     try {
+      assert.equal((await subscription.ready).error, null);
+      await within(replay, `terminal ${terminalId} did not finish replay`);
+      // Replay can finish before the interactive shell starts reading input.
+      await within(ready, `terminal ${terminalId} missing prompt ${readyPrompt}`);
+      output = "";
+      client.sendTerminalInput(terminalId, { type: "resize", rows: 31, cols: 97, intent: "claim" });
+      inputSent = true;
+      client.sendTerminalInput(terminalId, { type: "input", data: input });
       await within(complete, `attach output missing ${expected}`);
     } finally {
       await writeFile(join(root, `${terminalId}-attach.txt`), output);
+      await writeFile(join(root, `${terminalId}-capture-attach.txt`), lastCapture);
     }
     if (dimensions) await within(dimensions, "hc did not observe 97x31 resize");
     await subscription.release();
