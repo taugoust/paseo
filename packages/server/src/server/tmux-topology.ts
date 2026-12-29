@@ -231,7 +231,7 @@ export async function readSnapshot(
   const ids = observed.panes.map((pane) => topologyPaneId(observed, pane));
   const classes = await readManagedPanes(new Set(ids), readOwner);
   const panes = observed.panes.map((pane, index): Pane => {
-    const record = classes.get(ids[index]!);
+    const record = classes.get(ids[index]!) ?? classes.get(`pid:${pane.processId}`);
     // A Pi without a bridge record yet stays protected from reuse as a plain shell.
     const agent = record
       ? record.jobName === undefined
@@ -345,6 +345,12 @@ function validPendingTrustEntry(
   return true;
 }
 
+// A Pi pane closes only through its agent's archive. Until it registers, nothing closes it.
+function refuseUnregistered(pane: Pane): string {
+  if (!pane.agentId)
+    throw new Error("This Pi has not registered with Paseo yet; close it from Pi or retry");
+  return pane.agentId;
+}
 let active: TmuxTopology | undefined;
 export function getTmuxTopology(): TmuxTopology | undefined {
   return active;
@@ -352,10 +358,9 @@ export function getTmuxTopology(): TmuxTopology | undefined {
 export class TmuxTopology {
   readonly placements = new Map<string, Placement>();
   private projects = new Map<string, { socket: string; serverId: string; sessionId: string }>();
-  // `agentId` marks a Pi owner's terminal.
   private paneTerminals = new Map<
     string,
-    { socket: string; pane: string; terminalId: string; workspaceId: string; agentId?: string }
+    { socket: string; pane: string; terminalId: string; workspaceId: string }
   >();
   private paneAgents = new Map<string, AgentPane>();
   // Successful successor retirements are close receipts, not live pane ownership.
@@ -777,7 +782,6 @@ export class TmuxTopology {
         pane: pane.id,
         terminalId: key,
         workspaceId: window.workspaceId,
-        ...(pane.agentId ? { agentId: pane.agentId } : {}),
       });
     }
   }
@@ -1424,7 +1428,7 @@ export class TmuxTopology {
       const snapshot = await this.verify(found.socket, found.serverId);
       const panes = snapshot.panes.filter(found.contains);
       if (!panes.length) throw new Error(`The ${name} no longer exists`);
-      return new Set(panes.flatMap((pane) => (pane.agentId ? [pane.agentId] : [])));
+      return new Set(panes.filter((pane) => pane.agent).map(refuseUnregistered));
     });
     for (const agentId of owners) await this.options.archiveAgentOwner(agentId);
     if (owners.size) await this.ownersRetired(owners);
@@ -1433,7 +1437,7 @@ export class TmuxTopology {
       if (!found) return true;
       const snapshot = await this.verify(found.socket, found.serverId);
       const panes = snapshot.panes.filter(found.contains);
-      if (panes.some((pane) => pane.agentId))
+      if (panes.some((pane) => pane.agent))
         throw new Error(`A Pi in the ${name} is still running; nothing was closed`);
       if (panes.length) {
         await this.applySnapshot(snapshot);
@@ -1503,14 +1507,8 @@ export class TmuxTopology {
       const placement = this.placements.get(record.workspaceId);
       if (!placement) throw new Error("Stale tmux terminal placement");
       const snapshot = await this.verify(record.socket, placement.tmuxServerId);
-      if (record.agentId) {
-        const pane = snapshot.panes.find(
-          (row) => paneKey(snapshot, row.observation) === terminalId,
-        );
-        if (pane?.agentId !== record.agentId)
-          throw new Error("Pi terminal ownership changed; refresh before closing");
-        return record.agentId;
-      }
+      const pane = snapshot.panes.find((row) => paneKey(snapshot, row.observation) === terminalId);
+      if (pane?.agent) return refuseUnregistered(pane);
       await this.backendFor(record.socket).closePane(record.socket, record.pane);
       this.paneTerminals.delete(terminalId);
       await this.persist();

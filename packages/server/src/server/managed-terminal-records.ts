@@ -82,8 +82,8 @@ export async function readLiveRuntimes(readOwner: ReadOwner): Promise<RuntimeRec
 }
 
 /**
- * Classifies observed terminals, by topology terminal ID, from private bridge runtime
- * records with a live owner and from background job launch records.
+ * Classifies observed terminals, by topology terminal ID or `pid:<pane process>`, from
+ * private bridge runtime records with a live owner and from background job launch records.
  */
 export async function readManagedPanes(
   observed: ReadonlySet<string>,
@@ -91,11 +91,12 @@ export async function readManagedPanes(
 ): Promise<Map<string, ManagedPane>> {
   const classes = new Map<string, ManagedPane>();
   for (const record of await readLiveRuntimes(readOwner)) {
-    const id = record.presentation && presentationTerminalId(record.presentation);
-    if (!id || !observed.has(id)) continue;
     const managed: ManagedPane = { managed: record.managed === true };
     if (typeof record.agentId === "string") managed.agentId = record.agentId;
-    classes.set(id, managed);
+    // A pane whose own process is the live owner is that Pi, whatever its bridge records.
+    classes.set(`pid:${record.pid}`, managed);
+    const id = record.presentation && presentationTerminalId(record.presentation);
+    if (id && observed.has(id)) classes.set(id, managed);
   }
   const jobs = path.join(
     process.env.PI_CODING_AGENT_DIR ?? path.join(homedir(), ".pi", "agent"),

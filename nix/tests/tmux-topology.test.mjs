@@ -458,11 +458,25 @@ test("registered Herdr Pi and hc job viewer classify from private records; the P
     pid: process.pid,
     processStartToken: owner,
   });
+  state.panes[0].processId = String(process.pid);
+  assert.equal((await readSnapshot(socket, herdr)).panes[0].agentId, "root-agent");
   await f.topology.reconcile();
   state.panes = [];
   await f.topology.reconcile();
   assert.deepEqual(archived, []);
   f.topology.stop();
+});
+
+test("an unregistered Pi blocks closing its terminal, workspace and project", async (t) => {
+  const f = await fixture(t);
+  f.options.archiveAgentOwner = async () => assert.fail("no registered owner");
+  await f.topology.start();
+  const p = [...f.topology.placements.values()].find((x) => x.tmuxWindowId === "@2");
+  const terminal = topologyId("trm", f.current.socket, f.current.serverId, "%2");
+  await assert.rejects(f.topology.closeTerminal(terminal), /not registered/);
+  await assert.rejects(f.topology.closeWorkspace(p.workspaceId), /not registered/);
+  await assert.rejects(f.topology.closeProject(p.projectId), /not registered/);
+  assert.deepEqual(f.calls, []);
 });
 
 test("ordinary→agent keeps its terminal and a pane move detaches the proxy only", async (t) => {
