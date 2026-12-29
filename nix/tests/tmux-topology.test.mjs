@@ -768,10 +768,11 @@ test("confirmed reap archives only tracked missing Pi pane once and never mutate
 });
 
 for (const backend of ["tmux", "herdr"]) {
-  test(`${backend}: native archive removes a worker presentation before exact-row retirement`, async (t) => {
+  test(`${backend}: automatic reconciliation after native archive preserves exact-row retirement`, async (t) => {
     const f = await fixture(t);
     f.current.backend = backend;
     f.current.panes[1].agentId = "reaped-worker";
+    Object.assign(f.current.panes[0], { sessionId: "$2", windowId: "@2" });
     observed(f.current);
     if (backend === "herdr") {
       f.options.backends = [new HerdrTopologyBackend({ executable: "/private/herdr" })];
@@ -794,6 +795,7 @@ for (const backend of ["tmux", "herdr"]) {
     );
     const logger = pino({ enabled: false });
     const storage = new AgentStorage(path.join(f.home, "agents"), logger);
+    let reconciliation;
     const manager = new AgentManager({
       clients: {},
       registry: storage,
@@ -801,6 +803,11 @@ for (const backend of ["tmux", "herdr"]) {
       pluginLifecycle: {
         wait: async () => {
           f.current.panes.splice(1, 1);
+          // Admit reconciliation after the unmapped probe sees the binding, before close captures it.
+          f.options.snapshot = async () => {
+            reconciliation ??= f.topology.reconcile();
+            return structuredClone(f.current);
+          };
         },
       },
     });
@@ -839,12 +846,7 @@ for (const backend of ["tmux", "herdr"]) {
             fresh.panes.push({
               ...worker,
               infrastructure: change === "infrastructure",
-              agentId:
-                change === "old"
-                  ? "reaped-worker"
-                  : change === "replacement"
-                    ? "another-worker"
-                    : undefined,
+              agentId: { old: "reaped-worker", replacement: "another-worker" }[change],
             });
         }
         return fresh;
@@ -879,13 +881,19 @@ for (const backend of ["tmux", "herdr"]) {
       await assert.rejects(f.topology.closeAgent("reaped-worker", workspaceId));
       assert.ok((await savedAgents(f)).includes("reaped-worker"));
     }
-    f.options.archiveAgent = (id, workspace) => manager.archiveMissingTmuxAgent(id, workspace);
+    const archives = [];
+    f.options.archiveAgent = (id, workspace) => {
+      archives.push([id, workspace]);
+      return manager.archiveMissingTmuxAgent(id, workspace);
+    };
     const before = structuredClone(f.current);
     f.current.panes.splice(1, 0, worker);
     const result = await archiveAgentCommand(
       { agentManager: manager, agentStorage: storage, logger, topology: f.topology },
       "reaped-worker",
     );
+    await reconciliation;
+    assert.deepEqual(archives, Array(2).fill(["reaped-worker", workspaceId]));
     assert.equal(result.record.id, "reaped-worker");
     assert.equal((await storage.get("reaped-worker")).archivedAt, result.archivedAt);
     assert.deepEqual(await savedAgents(f), []);
@@ -903,9 +911,13 @@ test("missing-pane explicit archive refusal retains binding while legacy void ca
   await f.topology.reconcile();
   const file = path.join(f.home, "tmux-topology.json");
   assert.equal(JSON.parse(await fs.readFile(file, "utf8")).agents.length, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")).retiredAgents, []);
   f.options.archiveAgent = async () => {}; // Deliberately preserve old callback compatibility.
   await f.topology.reconcile();
-  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")).agents, []);
+  const saved = JSON.parse(await fs.readFile(file, "utf8"));
+  assert.deepEqual(saved.agents, []);
+  assert.deepEqual(saved.retiredAgents, []);
+  assert.equal(await f.topology.closeAgent("missing-pi"), false);
   assert.deepEqual(f.calls, []);
 });
 
