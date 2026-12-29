@@ -169,6 +169,7 @@ await writeFile(
       providers: {
         pi: {
           command: [privateShim],
+          env: { PASEO_HOST: env.PASEO_HOST },
         },
       },
     },
