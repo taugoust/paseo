@@ -333,6 +333,19 @@ export class TerminalSessionController {
     };
   }
 
+  private async terminalInfos(terminals: TerminalSession[], cwd?: string, workspaceId?: string) {
+    const retained = (await getTmuxTopology()?.retainedTerminals()) ?? [];
+    return [
+      ...terminals.map((terminal) => ({ ...this.toTerminalInfo(terminal), cwd: terminal.cwd })),
+      ...retained.filter(
+        (terminal) =>
+          !terminals.some((session) => session.id === terminal.id) &&
+          (workspaceId === undefined || terminal.workspaceId === workspaceId) &&
+          (cwd === undefined || this.isPathWithinRoot(cwd, terminal.cwd)),
+      ),
+    ];
+  }
+
   private async handleTerminalsChanged(event: TerminalsChangedEvent): Promise<void> {
     // A terminal can live in a subdirectory of a subscribed workspace root (an
     // agent can open one there). Deliver the change to every subscribed root at
@@ -414,11 +427,10 @@ export class TerminalSessionController {
             payload: {
               cwd: subscription.cwd,
               workspaceId: subscription.workspaceId,
-              terminals: terminals.map((terminal) =>
-                Object.assign(
-                  this.toTerminalInfo(terminal),
-                  subscription.cwd === undefined ? { cwd: terminal.cwd } : {},
-                ),
+              terminals: await this.terminalInfos(
+                terminals,
+                subscription.cwd,
+                subscription.workspaceId,
               ),
               ...(requestId ? { requestId } : {}),
             },
@@ -457,9 +469,7 @@ export class TerminalSessionController {
         type: "list_terminals_response",
         payload: {
           ...(msg.cwd ? { cwd: msg.cwd } : {}),
-          terminals: terminals.map((terminal) =>
-            Object.assign(this.toTerminalInfo(terminal), { cwd: terminal.cwd }),
-          ),
+          terminals: await this.terminalInfos(terminals, msg.cwd, msg.workspaceId),
           requestId: msg.requestId,
         },
       });
@@ -735,6 +745,19 @@ export class TerminalSessionController {
       return;
     }
 
+    try {
+      await getTmuxTopology()?.openTerminal(msg.terminalId);
+    } catch (error) {
+      this.emit({
+        type: "subscribe_terminal_response",
+        payload: {
+          terminalId: msg.terminalId,
+          error: getErrorMessageOr(error, "Unable to open terminal"),
+          requestId: msg.requestId,
+        },
+      });
+      return;
+    }
     const session = this.terminalManager.getTerminal(msg.terminalId);
     if (!session) {
       this.emit({

@@ -452,6 +452,44 @@ test("registered Herdr Pi and hc job viewer classify from private records; the P
   assert.deepEqual(owners, ["root-agent"]);
   await fs.writeFile(unitState, "inactive\n");
   assert.equal((await readSnapshot(socket, herdr)).panes[1].backgroundJob, false);
+  const worker = { ...job, address: "t8", herdr: root };
+  await record(path.join(f.home, ".pi/paseo-bridge/runtimes"), "root.json", {
+    agentId: "root-agent",
+    pid: process.pid,
+    processStartToken: owner,
+    presentation: worker,
+  });
+  state.panes[0].presentation = worker;
+  state.panes[0].hosted = { ...hosted, terminal: { address: "t8", state: "live" } };
+  await f.topology.reconcile();
+  const workerId = hcTerminalId(worker);
+  const sourcePanes = state.panes;
+  state.panes = [];
+  await f.topology.reconcile();
+  assert.notEqual(f.terminalManager.getTerminal(workerId), undefined);
+  assert.equal(f.topology.placements.has(workspaceId), true);
+  assert.deepEqual(archived, []);
+  assert.equal(await f.topology.closeTerminal(workerId), true);
+  assert.deepEqual(owners, ["root-agent", "root-agent"]);
+  f.terminalManager.killTerminal(workerId);
+  assert.deepEqual(await f.topology.retainedTerminals(), [
+    { id: workerId, name: "p1", cwd: "/same", workspaceId },
+  ]);
+  herdr.attachPresentation = async () => {
+    throw new Error("Source unreachable");
+  };
+  await assert.rejects(f.topology.openTerminal(workerId), /Source unreachable/);
+  assert.equal(f.terminalManager.getTerminal(workerId), undefined);
+  herdr.attachPresentation = async (ref) => {
+    assert.deepEqual(ref, worker);
+    return { command: "/private/hc", args: ["attach", "t8"], env: { HC_SOCKET: "/hc.sock" } };
+  };
+  const before = f.creates.length;
+  await f.topology.openTerminal(workerId);
+  await f.topology.openTerminal(workerId);
+  assert.equal(f.creates.length, before + 1);
+  assert.equal(f.creates.at(-1).id, workerId);
+  state.panes = sourcePanes;
   // A Pi on a bridge without presentations, or with its pane gone, is never auto-archived.
   await record(path.join(f.home, ".pi/paseo-bridge/runtimes"), "root.json", {
     agentId: "root-agent",

@@ -10,6 +10,7 @@ import {
   type TopologyKind,
   type TopologyPane,
 } from "@taugoust/pi-terminal/topology";
+import { presentationTerminalId } from "@taugoust/pi-terminal/presentation";
 import {
   readManagedPanes,
   readLiveRuntimes,
@@ -780,10 +781,80 @@ export class TmuxTopology {
     }
   }
 
-  private cleanupPaneTerminals(snapshot: Snapshot, seen: Set<string>): void {
+  // A viewer is disposable; only the exact live private owner retains its source route.
+  private async livePaneRuntimes() {
+    const live = new Map<string, Awaited<ReturnType<typeof readLiveRuntimes>>[number]>();
+    for (const runtime of await readLiveRuntimes(readPiProcessIdentity)) {
+      const id = runtime.presentation && presentationTerminalId(runtime.presentation);
+      const terminal = id && this.paneTerminals.get(id);
+      if (
+        terminal &&
+        [...this.paneAgents.values()].some(
+          (agent) =>
+            agent.agentId === runtime.agentId &&
+            agent.socket === terminal.socket &&
+            agent.pane === terminal.pane &&
+            agent.workspaceId === terminal.workspaceId,
+        )
+      )
+        live.set(id!, runtime);
+    }
+    return live;
+  }
+
+  retainedTerminals() {
+    return this.serial(async () => {
+      const terminals = [];
+      for (const id of (await this.livePaneRuntimes()).keys()) {
+        const record = this.paneTerminals.get(id)!;
+        if (this.options.terminalManager.getTerminal(id)) continue;
+        const workspace = await this.options.workspaceRegistry.get(record.workspaceId);
+        if (workspace)
+          terminals.push({
+            id,
+            name: record.pane,
+            cwd: workspace.cwd,
+            workspaceId: record.workspaceId,
+          });
+      }
+      return terminals;
+    });
+  }
+
+  openTerminal(id: string) {
+    return this.serial(async () => {
+      if (this.options.terminalManager.getTerminal(id)) return;
+      const runtime = (await this.livePaneRuntimes()).get(id);
+      if (!runtime?.presentation) return;
+      const record = this.paneTerminals.get(id)!;
+      const workspace = await this.options.workspaceRegistry.get(record.workspaceId);
+      if (!workspace) throw new Error("Live terminal workspace is unavailable");
+      const attachment = await this.backendFor(record.socket).attachPresentation(
+        runtime.presentation,
+        {
+          title: record.pane,
+          proxy: this.options.proxy,
+        },
+      );
+      if (!attachment) throw new Error("Live terminal source is unavailable");
+      await this.originalCreate({
+        id,
+        cwd: workspace.cwd,
+        workspaceId: record.workspaceId,
+        name: record.pane,
+        ...attachment,
+      });
+    });
+  }
+
+  private cleanupPaneTerminals(
+    snapshot: Snapshot,
+    seen: Set<string>,
+    live: ReadonlySet<string>,
+  ): void {
     const { terminalManager } = this.options;
     for (const [key, record] of this.paneTerminals) {
-      if (record.socket !== snapshot.socket || seen.has(key)) continue;
+      if (record.socket !== snapshot.socket || seen.has(key) || live.has(key)) continue;
       terminalManager.killTerminal(record.terminalId);
       this.paneTerminals.delete(key);
     }
@@ -868,17 +939,23 @@ export class TmuxTopology {
     sessions: Session[],
     windows: ProjectedWindow[],
     now: string,
+    live: ReadonlySet<string>,
   ): Promise<void> {
     const { projectRegistry, workspaceRegistry } = this.options;
-    const workspaceIds = new Set(windows.map((window) => window.workspaceId));
+    const retained = [...live].map((id) => this.paneTerminals.get(id)!);
+    const workspaceIds = new Set([
+      ...windows.map((window) => window.workspaceId),
+      ...retained.map((terminal) => terminal.workspaceId),
+    ]);
     for (const [id, placement] of this.placements) {
       if (placement.tmuxSocket !== snapshot.socket || workspaceIds.has(id)) continue;
       await workspaceRegistry.archive(id, now);
       this.placements.delete(id);
     }
-    const projectIds = new Set(
-      sessions.map((session) => this.projectIdForSession(snapshot, session.id)),
-    );
+    const projectIds = new Set([
+      ...sessions.map((session) => this.projectIdForSession(snapshot, session.id)),
+      ...retained.map((terminal) => this.placements.get(terminal.workspaceId)!.projectId),
+    ]);
     for (const [id, project] of this.projects) {
       if (project.socket !== snapshot.socket || projectIds.has(id)) continue;
       if (this.ownsId(id, "prj")) await projectRegistry.archive(id, now);
@@ -912,9 +989,10 @@ export class TmuxTopology {
     const now = new Date().toISOString();
     await this.projectSessions(snapshot, sessions, now);
     const seen = await this.projectWindows(snapshot, windows, pending, created, now);
-    this.cleanupPaneTerminals(snapshot, seen);
+    const live = new Set((await this.livePaneRuntimes()).keys());
+    this.cleanupPaneTerminals(snapshot, seen, live);
     await this.cleanupPaneAgents(snapshot);
-    await this.pruneRegistries(snapshot, sessions, windows, now);
+    await this.pruneRegistries(snapshot, sessions, windows, now, live);
     await this.prunePendingTrust(snapshot, pending);
   }
   // Require one known different owner in the original workspace, not merely a
@@ -1513,6 +1591,8 @@ export class TmuxTopology {
       const snapshot = await this.verify(record.socket, placement.tmuxServerId);
       const pane = snapshot.panes.find((row) => paneKey(snapshot, row.observation) === terminalId);
       if (pane?.agentId) return pane.agentId;
+      const runtime = (await this.livePaneRuntimes()).get(terminalId);
+      if (runtime) return String(runtime.agentId);
       await this.backendFor(record.socket).closePane(record.socket, record.pane);
       this.paneTerminals.delete(terminalId);
       await this.persist();
