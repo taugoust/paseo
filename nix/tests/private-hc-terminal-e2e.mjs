@@ -395,7 +395,7 @@ try {
     "printf 'RETAINED_%s\\n' 'TMUX_PROXY'\r",
     "RETAINED_TMUX_PROXY",
     undefined,
-    shellPrompt,
+    shellPrompt.trimEnd(),
   );
   console.log(`PASS retained tmux pane proxy ${tmuxId}`);
   const runtimeDirectory = join(env.HOME, ".pi/paseo-bridge/runtimes");
