@@ -19,6 +19,7 @@ import {
   type PluginClientBundleStore,
 } from "./daemon-client";
 import { createHostChannelTransport } from "./hosts/index.js";
+import { createTerminalActions } from "./terminals/index.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { ChunkedTransport } from "@getpaseo/protocol/chunked-transport";
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
@@ -9088,6 +9089,38 @@ test.each([
         },
       ],
     });
+  },
+);
+
+test.each([undefined, "Active/starting or adopted background jobs: job-running"])(
+  "preserves the kill terminal refusal payload (reason=%s)",
+  async (error) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "kill-refusal",
+      transportFactory: () => mock.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { workspaceTerminals: true } });
+    await connected;
+    const response = client.killTerminal("terminal", "kill");
+    const payload = {
+      terminalId: "terminal",
+      success: false,
+      ...(error ? { error } : {}),
+      requestId: "kill",
+    };
+    mock.triggerMessage(wrapSessionMessage({ type: "kill_terminal_response", payload }));
+    await expect(response).resolves.toEqual(payload);
+    const terminal = createTerminalActions(client, async () => "/unused").ref("terminal");
+    const killed = expect(terminal.kill("kill")).rejects.toThrow(
+      error ?? "Failed to kill terminal terminal",
+    );
+    mock.triggerMessage(wrapSessionMessage({ type: "kill_terminal_response", payload }));
+    await killed;
   },
 );
 

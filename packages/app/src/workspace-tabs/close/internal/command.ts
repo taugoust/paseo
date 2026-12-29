@@ -532,7 +532,8 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     }
     const payload = await client.killTerminal(terminalId);
     if (!payload.success) {
-      throw new Error("Unable to close terminal");
+      // COMPAT(killTerminalError): added in v0.22.0, remove after 2027-06-29 once daemon floor includes refusal errors.
+      throw new Error(payload.error ?? "Unable to close terminal");
     }
   }
 
@@ -568,9 +569,10 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     );
     removeTab(workspaceKey, serverId, tabId, { kind: "terminal", terminalId });
 
-    void killTerminal(serverId, terminalId).catch(
-      () => void ports.queryClient.invalidateQueries({ queryKey }),
-    );
+    void killTerminal(serverId, terminalId).catch((error) => {
+      ports.reportError(toErrorMessage(error));
+      void ports.queryClient.invalidateQueries({ queryKey });
+    });
     return true;
   }
 
