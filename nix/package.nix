@@ -8,6 +8,8 @@
   makeWrapper,
   autoPatchelfHook,
   procps,
+  callPackage,
+  piTerminal ? callPackage ./terminal-package.nix { },
   # node-pty needs libuv headers on Linux
   libuv,
   # Exposed so downstream flakes on another nixpkgs revision, where `fetchNpmDeps` may hash the
@@ -63,6 +65,7 @@ buildNpmPackage rec {
   nativeBuildInputs = [
     python3 # for node-gyp (node-pty compilation)
     makeWrapper
+    piTerminal
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [
     autoPatchelfHook
@@ -152,6 +155,8 @@ buildNpmPackage rec {
       --set NODE_PATH "$out/lib/paseo/node_modules" \
       ${procpsPath}
 
+    mkdir -p "$out/lib/paseo/node_modules/@taugoust"
+    ln -sfn ${piTerminal} "$out/lib/paseo/node_modules/@taugoust/pi-terminal"
     bash nix/scripts/install-extras.sh "$out/lib/paseo"
 
     runHook postInstall

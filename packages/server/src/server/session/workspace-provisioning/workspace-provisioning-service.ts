@@ -174,9 +174,11 @@ export function createWorkspaceProvisioningService(deps: {
     const topology = getTmuxTopology();
     if (
       topology &&
-      (!input.requestedWorkspaceId || !topology.placements.has(input.requestedWorkspaceId))
+      (!input.requestedWorkspaceId || !topology.hasWorkspace(input.requestedWorkspaceId))
     ) {
-      throw new Error("Import requires an explicit projected tmux workspaceId");
+      throw new Error(
+        `Import requires an explicit projected ${input.requestedWorkspaceId?.startsWith("wks_herdr_") ? "hc/Herdr" : "tmux"} workspaceId`,
+      );
     }
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);

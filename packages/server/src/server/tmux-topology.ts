@@ -1,6 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { constants, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
+import { TmuxTerminal, decodeTmuxLaunchCommand } from "@taugoust/pi-terminal/tmux";
+import type { TerminalBackend } from "@taugoust/pi-terminal/types";
+import { hcTerminalId, herdrProjectId, herdrWorkspaceId } from "@taugoust/pi-terminal/presentation";
+import {
+  readManagedHc,
+  readPrivateRecord,
+  resolveHcExecutable,
+  type ManagedHcPane,
+} from "./managed-hc-topology.js";
+export { decodeTmuxLaunchCommand } from "@taugoust/pi-terminal/tmux";
 import path from "node:path";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
@@ -13,7 +23,15 @@ import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 
 const exec = promisify(execFile);
-const SEP = "\x1f";
+export function topologyBackend(): TmuxTerminal {
+  return new TmuxTerminal("tmux", {
+    utf8: true,
+    maxBuffer: 16 * 1024 * 1024,
+    timeoutMs: 10000,
+    trimOutput: "end",
+    newSessionScope: process.env.PASEO_TMUX_SYSTEMD_RUN,
+  });
+}
 export interface Placement {
   tmuxSocket: string;
   tmuxServerId: string;
@@ -49,7 +67,6 @@ export interface Snapshot {
   sessions: Session[];
   panes: Pane[];
 }
-type Run = (socket: string, args: string[]) => Promise<string>;
 interface PendingTrust {
   token: string;
   socket: string;
@@ -74,7 +91,9 @@ interface Options {
   logger: { warn: (...args: unknown[]) => void };
   sockets?: () => Promise<string[]>;
   snapshot?: (socket: string) => Promise<Snapshot>;
-  run?: Run;
+  backend?: TerminalBackend;
+  hcSnapshot?: () => Promise<ManagedHcPane[]>;
+  hcExecutable?: string;
   proxy?: string;
   associateAgent?: (agentId: string, workspaceId: string) => Promise<void>;
   isBackgroundAgent?: (agentId: string) => Promise<boolean>;
@@ -82,40 +101,6 @@ interface Options {
 }
 export function topologyId(kind: string, ...parts: string[]): string {
   return `${kind}_tmux_${createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 24)}`;
-}
-export function tmuxCommand(
-  socket: string,
-  args: string[],
-  env: NodeJS.ProcessEnv = process.env,
-  platform: string = process.platform,
-): { command: string; args: string[] } {
-  // In a C locale tmux replaces control separators in formatted output with
-  // underscores. Force UTF-8 so identity snapshots retain their delimiters.
-  const tmuxArgs = ["-u", "-S", socket, ...args];
-  const scope = env.PASEO_TMUX_SYSTEMD_RUN;
-  if (platform === "linux" && args[0] === "new-session" && scope) {
-    if (!path.isAbsolute(scope))
-      throw new Error("PASEO_TMUX_SYSTEMD_RUN must be an absolute executable path");
-    // A first tmux server must not inherit Paseo's service cgroup: restarting
-    // Paseo must not kill independent user Pi/job panes via KillMode=control-group.
-    return {
-      command: scope,
-      args: ["--user", "--scope", "--quiet", "--collect", "--", "tmux", ...tmuxArgs],
-    };
-  }
-  return { command: "tmux", args: tmuxArgs };
-}
-export async function runTmux(
-  socket: string,
-  args: string[],
-  execute: (command: string, argv: string[]) => Promise<string> = async (command, argv) =>
-    (await exec(command, argv, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 10000 }))
-      .stdout,
-): Promise<string> {
-  const launch = tmuxCommand(socket, args);
-  // Intentionally no fallback: a failed scope launch must not start tmux inside
-  // the daemon's cgroup after all.
-  return (await execute(launch.command, launch.args)).trimEnd();
 }
 export function tmuxSocketRoots(
   env: NodeJS.ProcessEnv = process.env,
@@ -284,11 +269,14 @@ function isMissingTmuxServerError(error: unknown, socket: string): boolean {
 }
 export async function readSnapshot(
   socket: string,
-  run: Run = runTmux,
+  backend: Pick<
+    TerminalBackend,
+    "serverProcess" | "listRootContainers" | "listTopologyPanes"
+  > = topologyBackend(),
   readOwner: ReadPiOwner = readPiProcessIdentity,
 ): Promise<Snapshot> {
   socket = await fs.realpath(socket);
-  const pid = await run(socket, ["display-message", "-p", "#{pid}"]);
+  const pid = await backend.serverProcess(socket);
   if (!/^\d+$/.test(pid)) throw new Error("Invalid tmux server pid");
   const start = await fs
     .readFile(`/proc/${pid}/stat`, "utf8")
@@ -300,26 +288,17 @@ export async function readSnapshot(
   const inode = (await fs.stat(socket)).ino;
   const serverId = `${pid}:${start}:${inode}`;
   const sessions = (
-    await run(socket, [
-      "list-sessions",
-      "-F",
-      [
-        "#{session_id}",
-        "#{session_name}",
-        "#{session_path}",
-        "#{@pi_infrastructure}",
-        "#{@paseo_infrastructure}",
-      ].join(SEP),
-    ])
-  )
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const f = line.split(SEP);
-      if (f.length !== 5 || !/^\$\d+$/.test(f[0]!))
-        throw new Error("Invalid tmux session snapshot");
-      return { id: f[0]!, name: f[1]!, cwd: f[2]!, infrastructure: f[3] === "1" || f[4] === "1" };
-    });
+    await backend.listRootContainers(socket, ["@pi_infrastructure", "@paseo_infrastructure"])
+  ).map((root) => {
+    if (!/^\$\d+$/.test(root.rootId)) throw new Error("Invalid tmux session snapshot");
+    return {
+      id: root.rootId,
+      name: root.name,
+      cwd: root.cwd,
+      infrastructure:
+        root.tags["@pi_infrastructure"] === "1" || root.tags["@paseo_infrastructure"] === "1",
+    };
+  });
   const ownerReads = new Map<string, Promise<PiProcessIdentity | undefined>>();
   const cachedOwner: ReadPiOwner = (ownerPid) => {
     let value = ownerReads.get(ownerPid);
@@ -332,59 +311,45 @@ export async function readSnapshot(
   const stagedSessions = new Set<string>();
   const panes = await Promise.all(
     (
-      await run(socket, [
-        "list-panes",
-        "-a",
-        "-F",
-        [
-          "#{session_id}",
-          "#{window_id}",
-          "#{window_name}",
-          "#{pane_id}",
-          "#{pane_current_path}",
-          "#{pane_current_command}",
-          "#{@pi_infrastructure}",
-          "#{@paseo_infrastructure}",
-          "#{@paseo_pi_agent_pid}",
-          "#{@paseo_agent_id}",
-          "#{@paseo_pi_agent_start_token}",
-          "#{@pi_background_job_id}",
-          "#{@pi_background_job_name}",
-          "#{pane_title}",
-          "#{pane_pid}",
-          "#{@pi_background_job_start_token}",
-          "#{pane_dead}",
-          "#{pane_start_command}",
-        ].join(SEP),
+      await backend.listTopologyPanes(socket, [
+        "@pi_infrastructure",
+        "@paseo_infrastructure",
+        "@paseo_pi_agent_pid",
+        "@paseo_agent_id",
+        "@paseo_pi_agent_start_token",
+        "@pi_background_job_id",
+        "@pi_background_job_name",
+        "@pi_background_job_start_token",
       ])
-    )
-      .split("\n")
-      .filter(Boolean)
-      .map(async (line) => {
-        const f = line.split(SEP);
-        if (f.length !== 18 || !/^@\d+$/.test(f[1]!) || !/^%\d+$/.test(f[3]!))
-          throw new Error("Invalid tmux pane snapshot");
-        const owner = await classifyPaneOwner(
-          { command: f[5]!, pid: f[8], agentId: f[9], startToken: f[10] },
-          cachedOwner,
-        );
-        const backgroundJob =
-          (await classifyBackgroundJobLaunch(
-            {
-              startCommand: f[17]!,
-              socket,
-              serverId,
-              paneId: f[3]!,
-              panePid: f[14]!,
-              dead: f[16] === "1",
-            },
-            cachedOwner,
-          )) ||
-          (await classifyBackgroundJobPane(
-            { jobId: f[11], pid: f[14], startToken: f[15], dead: f[16] === "1" },
-            cachedOwner,
-          ));
-        const launch = await classifyManagedLaunch(
+    ).map(async (pane) => {
+      const f = [
+        pane.rootId,
+        pane.containerId,
+        pane.containerName,
+        pane.paneId,
+        pane.cwd,
+        pane.currentCommand,
+        pane.tags["@pi_infrastructure"],
+        pane.tags["@paseo_infrastructure"],
+        pane.tags["@paseo_pi_agent_pid"],
+        pane.tags["@paseo_agent_id"],
+        pane.tags["@paseo_pi_agent_start_token"],
+        pane.tags["@pi_background_job_id"],
+        pane.tags["@pi_background_job_name"],
+        pane.title,
+        pane.processId,
+        pane.tags["@pi_background_job_start_token"],
+        pane.exited === true ? "1" : "0",
+        pane.command ?? "",
+      ];
+      if (!/^@\d+$/.test(f[1]!) || !/^%\d+$/.test(f[3]!))
+        throw new Error("Invalid tmux pane snapshot");
+      const owner = await classifyPaneOwner(
+        { command: f[5]!, pid: f[8], agentId: f[9], startToken: f[10] },
+        cachedOwner,
+      );
+      const backgroundJob =
+        (await classifyBackgroundJobLaunch(
           {
             startCommand: f[17]!,
             socket,
@@ -394,32 +359,46 @@ export async function readSnapshot(
             dead: f[16] === "1",
           },
           cachedOwner,
-        );
-        if (launch === "foreground-staged") stagedSessions.add(f[0]!);
-        const isJobId = (value: string | undefined) =>
-          /^job-[a-f0-9]{24}$/.test(value?.trim() ?? "");
-        let jobName = "Background job";
-        if (f[12]?.trim() && !isJobId(f[12])) jobName = f[12].trim();
-        else if (f[13]?.trim() && !isJobId(f[13])) jobName = f[13].trim();
-        return Object.assign(
-          {
-            sessionId: f[0]!,
-            windowId: f[1]!,
-            windowName: f[2]!,
-            id: f[3]!,
-            cwd: f[4]!,
-            command: f[5]!,
-            infrastructure: f[6] === `1` || f[7] === `1` || launch === "foreground-staged",
-            dead: f[16] === "1",
-          },
-          owner,
-          { backgroundJob, managedLaunch: launch === "background" },
-          backgroundJob ? { backgroundJobName: jobName } : {},
-        );
-      }),
+        )) ||
+        (await classifyBackgroundJobPane(
+          { jobId: f[11], pid: f[14], startToken: f[15], dead: f[16] === "1" },
+          cachedOwner,
+        ));
+      const launch = await classifyManagedLaunch(
+        {
+          startCommand: f[17]!,
+          socket,
+          serverId,
+          paneId: f[3]!,
+          panePid: f[14]!,
+          dead: f[16] === "1",
+        },
+        cachedOwner,
+      );
+      if (launch === "foreground-staged") stagedSessions.add(f[0]!);
+      const isJobId = (value: string | undefined) => /^job-[a-f0-9]{24}$/.test(value?.trim() ?? "");
+      let jobName = "Background job";
+      if (f[12]?.trim() && !isJobId(f[12])) jobName = f[12].trim();
+      else if (f[13]?.trim() && !isJobId(f[13])) jobName = f[13].trim();
+      return Object.assign(
+        {
+          sessionId: f[0]!,
+          windowId: f[1]!,
+          windowName: f[2]!,
+          id: f[3]!,
+          cwd: f[4]!,
+          command: f[5]!,
+          infrastructure: f[6] === `1` || f[7] === `1` || launch === "foreground-staged",
+          dead: f[16] === "1",
+        },
+        owner,
+        { backgroundJob, managedLaunch: launch === "background" },
+        backgroundJob ? { backgroundJobName: jobName } : {},
+      );
+    }),
   );
   // Reject restart races rather than publishing mixed-incarnation identities.
-  if (pid !== (await run(socket, ["display-message", "-p", "#{pid}"])))
+  if (pid !== (await backend.serverProcess(socket)))
     throw new Error("tmux restarted during snapshot");
   // A staged session can be observed before its post-create infrastructure option.
   for (const session of sessions) {
@@ -462,67 +441,7 @@ function matchesManagedLaunch(
   );
 }
 
-// pane_start_command is tmux's quoted, C-style escaped single argument, not
-// raw shell text. Decode without evaluating shell syntax; reject unknown escapes.
-export function decodeTmuxLaunchCommand(value: string): string | undefined {
-  if (!value.startsWith('"') || !value.endsWith('"')) return undefined;
-  const escapes: Record<string, string> = {
-    a: "\u0007",
-    b: "\b",
-    f: "\f",
-    n: "\n",
-    r: "\r",
-    s: " ",
-    t: "\t",
-    v: "\v",
-    "\\": "\\",
-    '"': '"',
-    $: "$",
-  };
-  let result = "";
-  for (let index = 1; index < value.length - 1; index++) {
-    const char = value[index]!;
-    if (char === '"') return undefined;
-    if (char !== "\\") {
-      result += char;
-      continue;
-    }
-    const next = value[++index];
-    if (next === undefined || index >= value.length - 1) return undefined;
-    if (Object.hasOwn(escapes, next)) result += escapes[next];
-    else {
-      const octal = /^[0-7]{1,3}/.exec(value.slice(index, -1));
-      if (!octal) return undefined;
-      result += String.fromCharCode(Number.parseInt(octal[0], 8));
-      index += octal[0].length - 1;
-    }
-  }
-  return result;
-}
-
-async function readManagedLaunchRecord(file: string) {
-  for (let directory = path.dirname(file); ; directory = path.dirname(directory)) {
-    if (!(await fs.lstat(directory)).isDirectory())
-      throw new Error("Managed launch path must not contain symlinks");
-    if (directory === path.dirname(directory)) break;
-  }
-  const directory = await fs.lstat(path.dirname(file));
-  if (
-    !directory.isDirectory() ||
-    directory.uid !== process.getuid!() ||
-    (directory.mode & 0o077) !== 0
-  )
-    throw new Error("Managed launch directory must be private");
-  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.uid !== process.getuid!() || (stat.mode & 0o077) !== 0)
-      throw new Error("Managed launch intent must be private");
-    return JSON.parse(await handle.readFile("utf8"));
-  } finally {
-    await handle.close();
-  }
-}
+const readManagedLaunchRecord = readPrivateRecord;
 
 /** Pre-import topology evidence only. Notification ownership still requires the
  * bridge's agent-bound runtime record. The nonce is captured with pane creation;
@@ -727,10 +646,12 @@ export class TmuxTopology {
   private queue: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setInterval>;
   private originalCreate: TerminalManager["createTerminal"];
-  private run: Run;
+  private backend: TerminalBackend;
+  private hcPanes = new Map<string, ManagedHcPane>();
+  private hcExecutable?: string;
   constructor(private options: Options) {
     this.originalCreate = options.terminalManager.createTerminal.bind(options.terminalManager);
-    this.run = options.run ?? runTmux;
+    this.backend = options.backend ?? topologyBackend();
   }
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.queue.then(fn);
@@ -755,14 +676,19 @@ export class TmuxTopology {
       for (const [id, record] of saved.terminals ?? []) this.paneTerminals.set(id, record);
       for (const [id, record] of saved.agents ?? []) this.paneAgents.set(id, record);
       for (const [id, record] of saved.retiredAgents ?? []) this.retiredAgents.set(id, record);
+      for (const [id, record] of saved.hcPanes ?? []) this.hcPanes.set(id, record);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     await this.reconcile();
-    this.options.terminalManager.createTerminal = (input) =>
-      this.placements.has(input.workspaceId)
-        ? this.createTerminal(input)
-        : this.originalCreate(input);
+    this.options.terminalManager.createTerminal = (input) => {
+      if (this.placements.has(input.workspaceId)) return this.createTerminal(input);
+      if (this.isHcWorkspace(input.workspaceId))
+        return Promise.reject(
+          new Error("Managed hc workspaces support existing terminal attachment only"),
+        );
+      return this.originalCreate(input);
+    };
     this.timer = setInterval(() => {
       void this.reconcile().catch((err) =>
         this.options.logger.warn({ err }, "tmux topology reconciliation failed"),
@@ -808,6 +734,14 @@ export class TmuxTopology {
         } catch (err) {
           this.options.logger.warn({ err, socket }, "tmux projection update failed");
         }
+      }
+      try {
+        await this.reconcileHc();
+      } catch (err) {
+        this.options.logger.warn(
+          { err },
+          "Managed hc projection failed; retaining previous bindings",
+        );
       }
       await this.persist();
     });
@@ -1013,7 +947,11 @@ export class TmuxTopology {
     if (trust && !trust.published) {
       if (!(await workspaceRegistry.get(window.workspaceId)))
         throw new Error("Pending tmux trust was not published");
-      await this.run(snapshot.socket, ["rename-window", "-t", window.tmuxWindowId, trust.title]);
+      await this.backend.setTitle(
+        snapshot.socket,
+        { kind: "container", id: window.tmuxWindowId },
+        trust.title,
+      );
       trust.published = true;
       await this.writePendingTrust(pending);
     }
@@ -1310,34 +1248,23 @@ export class TmuxTopology {
     windowId: string;
   }> {
     if (project) {
-      const windowId = (
-        await this.run(project.socket, [
-          "new-window",
-          "-d",
-          "-P",
-          "-F",
-          "#{window_id}",
-          "-t",
-          `${project.sessionId}:`,
-          "-c",
-          cwd,
-          ...(windowTitle ? ["-n", windowTitle] : []),
-        ])
-      ).trim();
-      return { project, windowId };
+      const pane = await this.backend.createContainer(project.socket, project.sessionId, {
+        cwd,
+        name: windowTitle,
+        observeProcess: false,
+        observePlacement: true,
+      });
+      return { project, windowId: pane.containerId! };
     }
     await fs.mkdir(path.dirname(socket), { recursive: true, mode: 0o700 });
-    const result = await this.run(socket, [
-      "new-session",
-      "-d",
-      "-P",
-      "-F",
-      `#{session_id}${SEP}#{window_id}`,
-      "-c",
+    const pane = await this.backend.createContainer(socket, undefined, {
+      newRoot: true,
       cwd,
-      ...(windowTitle ? ["-n", windowTitle] : []),
-    ]);
-    const [sessionId, windowId] = result.split(SEP);
+      name: windowTitle,
+      observeProcess: false,
+      observePlacement: true,
+    });
+    const { rootId: sessionId, containerId: windowId } = pane;
     const snapshot = await (this.options.snapshot ?? readSnapshot)(socket);
     project = { socket: snapshot.socket, serverId: snapshot.serverId, sessionId: sessionId! };
     return { project, windowId: windowId! };
@@ -1372,6 +1299,8 @@ export class TmuxTopology {
     untrustedSource?: PersistedWorkspaceRecord["untrustedSource"],
   ) {
     return this.serial(async () => {
+      if (projectId?.startsWith("prj_herdr_"))
+        throw new Error("Managed Herdr projects do not support workspace allocation");
       const { placement: initialPlacement, bindProjectId } =
         await this.resolveProjectBinding(projectId);
       let p = initialPlacement;
@@ -1596,6 +1525,11 @@ export class TmuxTopology {
   // true means handled (pane closed OR proven ghost metadata retired). Callers
   // must not then cancel/archive recursively through a dead provider session.
   closeAgent(agentId: string, workspaceId?: string, historyOnly = false): Promise<boolean> {
+    if (
+      this.isHcWorkspace(workspaceId) ||
+      [...this.hcPanes.values()].some((pane) => pane.agentId === agentId)
+    )
+      return Promise.reject(new Error("Managed hc workers are stopped by their harness owner"));
     return this.serial(async () => {
       const candidates = [...this.paneAgents.values()].filter((p) => p.agentId === agentId);
       const receipt = this.retiredAgents.get(agentId);
@@ -1686,11 +1620,15 @@ export class TmuxTopology {
     if (panes.size !== 1)
       throw new Error("Pi pane ownership changed or is unavailable; refresh before closing");
     await this.applySnapshot(snapshot);
-    await this.run(socket, ["kill-pane", "-t", [...panes][0]!]);
+    await this.backend.closePane(socket, [...panes][0]!);
     await this.reconcileClosed(snapshot);
     return true;
   }
   closeWorkspace(workspaceId: string): Promise<boolean> {
+    if (this.isHcWorkspace(workspaceId))
+      return Promise.reject(
+        new Error("Managed hc workspaces cannot be closed by terminal topology"),
+      );
     if (!workspaceId.startsWith("wks_tmux_")) return Promise.resolve(false);
     return this.serial(async () => {
       const p = this.placements.get(workspaceId);
@@ -1699,12 +1637,16 @@ export class TmuxTopology {
       if (!snapshot.panes.some((pane) => pane.windowId === p.tmuxWindowId))
         throw new Error("Tmux window no longer exists");
       await this.applySnapshot(snapshot);
-      await this.run(p.tmuxSocket, ["kill-window", "-t", p.tmuxWindowId]);
+      await this.backend.closeContainer(p.tmuxSocket, p.tmuxWindowId);
       await this.reconcileClosed(snapshot);
       return true;
     });
   }
   closeProject(projectId: string): Promise<boolean> {
+    if (projectId.startsWith("prj_herdr_"))
+      return Promise.reject(
+        new Error("Managed Herdr projects cannot be closed by terminal topology"),
+      );
     if (!projectId.startsWith("prj_tmux_")) return Promise.resolve(false);
     return this.serial(async () => {
       const p = this.projects.get(projectId);
@@ -1713,7 +1655,7 @@ export class TmuxTopology {
       if (!snapshot.sessions.some((session) => session.id === p.sessionId))
         throw new Error("Tmux session no longer exists");
       await this.applySnapshot(snapshot);
-      await this.run(p.socket, ["kill-session", "-t", p.sessionId]);
+      await this.backend.closeRootContainer(p.socket, p.sessionId);
       await this.reconcileClosed(snapshot);
       return true;
     });
@@ -1723,34 +1665,23 @@ export class TmuxTopology {
       const p = this.placements.get(input.workspaceId);
       if (!p) throw new Error("Unknown tmux workspace");
       await this.verify(p.tmuxSocket, p.tmuxServerId);
-      const args = [
-        "split-window",
-        "-d",
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-t",
-        p.tmuxWindowId,
-        "-c",
-        input.cwd,
-      ];
-      // tmux accepts an argv command after --; do not interpolate a shell command.
-      for (const [key, value] of Object.entries(input.env ?? {}))
-        args.push("-e", `${key}=${value}`);
-      if (input.command)
-        args.push(
-          "--",
-          [input.command, ...(input.args ?? [])]
-            .map((s) => `'${s.replaceAll("'", "'\\''")}'`)
-            .join(" "),
+      const { paneId: pane } = await this.backend.createPane(p.tmuxSocket, p.tmuxWindowId, {
+        cwd: input.cwd,
+        env: input.env,
+        detached: true,
+        observeProcess: false,
+        ...(input.command
+          ? { argv: [input.command, ...(input.args ?? [])] as [string, ...string[]] }
+          : {}),
+      });
+      await this.backend
+        .setLayout(p.tmuxSocket, p.tmuxWindowId, "tiled")
+        .catch((err) =>
+          this.options.logger.warn(
+            { err, windowId: p.tmuxWindowId },
+            "Could not tile new terminal pane",
+          ),
         );
-      const pane = (await this.run(p.tmuxSocket, args)).trim();
-      await this.run(p.tmuxSocket, ["select-layout", "-t", p.tmuxWindowId, "tiled"]).catch((err) =>
-        this.options.logger.warn(
-          { err, windowId: p.tmuxWindowId },
-          "Could not tile new terminal pane",
-        ),
-      );
       const id = topologyId("trm", p.tmuxSocket, p.tmuxServerId, pane);
       try {
         const terminal = await this.attachPane(
@@ -1769,7 +1700,7 @@ export class TmuxTopology {
         await this.persist();
         return terminal;
       } catch (error) {
-        await this.run(p.tmuxSocket, ["kill-pane", "-t", pane]).catch(() => {});
+        await this.backend.closePane(p.tmuxSocket, pane).catch(() => {});
         throw error;
       }
     });
@@ -1777,13 +1708,17 @@ export class TmuxTopology {
   // Only the explicit UI/CLI close request calls this. Reconciliation and daemon
   // shutdown call the unmodified terminalManager.killTerminal (proxy detach only).
   closeTerminal(terminalId: string): Promise<boolean> {
+    if (this.hcPanes.has(terminalId)) {
+      this.options.terminalManager.killTerminal(terminalId);
+      return Promise.resolve(true);
+    }
     return this.serial(async () => {
       const record = this.paneTerminals.get(terminalId);
       if (!record) return false;
       const placement = this.placements.get(record.workspaceId);
       if (!placement) throw new Error("Stale tmux terminal placement");
       await this.verify(record.socket, placement.tmuxServerId);
-      await this.run(record.socket, ["kill-pane", "-t", record.pane]);
+      await this.backend.closePane(record.socket, record.pane);
       this.paneTerminals.delete(terminalId);
       await this.persist();
       return true;
@@ -1828,6 +1763,93 @@ export class TmuxTopology {
       PASEO_AGENT_ID: agentId,
     };
   }
+  hasWorkspace(workspaceId: string): boolean {
+    return (
+      this.placements.has(workspaceId) ||
+      [...this.hcPanes.values()].some(
+        (pane) =>
+          pane.presentation.herdr && herdrWorkspaceId(pane.presentation.herdr) === workspaceId,
+      )
+    );
+  }
+  isHcWorkspace(workspaceId: string | null | undefined): boolean {
+    return workspaceId?.startsWith("wks_herdr_") === true;
+  }
+  private async reconcileHc() {
+    const panes = await (this.options.hcSnapshot?.() ??
+      readManagedHc(readPiProcessIdentity, this.hcPanes, (err) =>
+        this.options.logger.warn({ err }, "Herdr viewer refresh failed; retaining recorded group"),
+      ));
+    const next = new Map<string, ManagedHcPane>();
+    const now = new Date().toISOString();
+    for (const pane of panes) {
+      const id = await this.projectHcPane(pane, now);
+      if (id) next.set(id, pane);
+    }
+    for (const id of this.hcPanes.keys())
+      if (!next.has(id)) this.options.terminalManager.killTerminal(id);
+    this.hcPanes = next;
+  }
+  private async projectHcPane(pane: ManagedHcPane, now: string) {
+    const { projectRegistry, workspaceRegistry } = this.options;
+    const ref = pane.presentation.herdr;
+    if (!ref) return undefined;
+    const projectId = herdrProjectId(ref);
+    const workspaceId = herdrWorkspaceId(ref);
+    const id = hcTerminalId(pane.presentation);
+    const project = await projectRegistry.get(projectId);
+    if (!project || project.archivedAt)
+      await projectRegistry.upsert({
+        projectId,
+        rootPath: pane.cwd,
+        kind: "non_git",
+        displayName: ref.workspaceId,
+        projectKey: null,
+        customName: null,
+        customIconRevision: null,
+        createdAt: project?.createdAt ?? now,
+        updatedAt: now,
+        archivedAt: null,
+      });
+    const workspace = await workspaceRegistry.get(workspaceId);
+    if (!workspace || workspace.archivedAt || workspace.projectId !== projectId)
+      await workspaceRegistry.upsert(
+        createPersistedWorkspaceRecord({
+          ...workspace,
+          workspaceId,
+          projectId,
+          cwd: workspace?.cwd ?? pane.cwd,
+          kind: "directory",
+          displayName: ref.tabId,
+          title: workspace?.title ?? null,
+          background: true,
+          createdAt: workspace?.createdAt ?? now,
+          updatedAt: now,
+          archivedAt: null,
+        }),
+      );
+    await this.attachHcPane(pane, id, workspaceId);
+    return id;
+  }
+  private async attachHcPane(pane: ManagedHcPane, id: string, workspaceId: string) {
+    const { terminalManager } = this.options;
+    if (pane.agentId) await this.options.associateAgent?.(pane.agentId, workspaceId);
+    const old = this.hcPanes.get(id);
+    if (old?.presentation.herdr && herdrWorkspaceId(old.presentation.herdr) !== workspaceId)
+      terminalManager.killTerminal(id);
+    if (!terminalManager.getTerminal(id)) {
+      this.hcExecutable ??= this.options.hcExecutable ?? (await resolveHcExecutable());
+      await this.originalCreate({
+        id,
+        cwd: pane.cwd,
+        workspaceId,
+        name: pane.name,
+        command: this.hcExecutable,
+        args: ["attach", pane.presentation.address],
+        env: { HC_SOCKET: pane.presentation.socketPath },
+      });
+    }
+  }
   private async persist() {
     const file = path.join(this.options.paseoHome, "tmux-topology.json");
     await fs.mkdir(path.dirname(file), { recursive: true });
@@ -1839,6 +1861,7 @@ export class TmuxTopology {
         terminals: [...this.paneTerminals],
         agents: [...this.paneAgents],
         retiredAgents: [...this.retiredAgents],
+        hcPanes: [...this.hcPanes],
       }),
       { mode: 0o600 },
     );

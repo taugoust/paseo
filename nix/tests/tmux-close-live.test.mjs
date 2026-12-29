@@ -11,9 +11,31 @@ import { stripTypeScriptTypes } from "node:module";
 const exec = promisify(execFile);
 const server = path.join(process.env.PASEO_INSTALL, "packages/server/dist/server/server");
 const schema = pathToFileURL(path.join(server, "workspace-registry.js")).href;
-const source = (
-  await fs.readFile(new URL("./tmux-topology.ts", import.meta.url), "utf8")
-).replaceAll('from "./workspace-registry.js";', `from "${schema}";`);
+const source = (await fs.readFile(new URL("./tmux-topology.ts", import.meta.url), "utf8"))
+  .replaceAll('from "./workspace-registry.js";', `from "${schema}";`)
+  .replaceAll(
+    '"@taugoust/pi-terminal/tmux"',
+    JSON.stringify(
+      pathToFileURL(
+        path.join(process.env.PASEO_INSTALL, "node_modules/@taugoust/pi-terminal/dist/tmux.js"),
+      ).href,
+    ),
+  )
+  .replaceAll(
+    '"@taugoust/pi-terminal/presentation"',
+    JSON.stringify(
+      pathToFileURL(
+        path.join(
+          process.env.PASEO_INSTALL,
+          "node_modules/@taugoust/pi-terminal/dist/presentation.js",
+        ),
+      ).href,
+    ),
+  )
+  .replace(
+    '"./managed-hc-topology.js"',
+    JSON.stringify(pathToFileURL(path.join(server, "managed-hc-topology.js")).href),
+  );
 const { TmuxTopology, readPiProcessIdentity, readSnapshot } = await import(
   process.env.PASEO_TOPOLOGY_COMPILED === "1"
     ? pathToFileURL(path.join(server, "tmux-topology.js")).href
@@ -56,6 +78,7 @@ test(
       warnings = [];
     const topology = new TmuxTopology({
       paseoHome: home,
+      hcSnapshot: async () => [],
       launchDirectory: path.join(home, "launches"),
       projectRegistry: projects,
       workspaceRegistry: workspaces,

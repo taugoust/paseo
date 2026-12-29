@@ -58,6 +58,9 @@
             assert packages.desktop.meta.license.spdxId == license;
             pkgs.runCommand "paseo-license-metadata" { } "touch $out";
         }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          terminal-topology = pkgs.callPackage ./nix/terminal-check.nix { paseo = packages.paseo; };
+        }
       );
 
       releaseChecks = forAllSystems (
@@ -108,7 +111,9 @@
             packages = [
               pkgs.nodejs_22
               pkgs.python3
+              (pkgs.callPackage ./nix/terminal-package.nix { })
             ];
+            shellHook = "linkPiTerminal";
           };
         }
       );

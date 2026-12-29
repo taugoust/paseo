@@ -292,6 +292,7 @@ describe("agent lifecycle commands", () => {
         };
         const topology = new TmuxTopology({
           paseoHome: home,
+          hcSnapshot: async () => [],
           logger,
           snapshot,
           run,

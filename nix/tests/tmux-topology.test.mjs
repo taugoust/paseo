@@ -22,7 +22,27 @@ const source = (
   )
 )
   .replace('from "./workspace-registry.js";', `from "${schema}";`)
-  .replace('from "./workspace-registry.js";', `from "${schema}";`);
+  .replace('from "./workspace-registry.js";', `from "${schema}";`)
+  .replaceAll(
+    '"@taugoust/pi-terminal/tmux"',
+    JSON.stringify(
+      pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/tmux.js")).href,
+    ),
+  )
+  .replaceAll(
+    '"@taugoust/pi-terminal/presentation"',
+    JSON.stringify(
+      pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
+        .href,
+    ),
+  )
+  .replace(
+    '"./managed-hc-topology.js"',
+    JSON.stringify(
+      pathToFileURL(path.join(install, "packages/server/dist/server/server/managed-hc-topology.js"))
+        .href,
+    ),
+  );
 const code = stripTypeScriptTypes(source, { mode: "transform" });
 const {
   TmuxTopology,
@@ -31,8 +51,6 @@ const {
   readSnapshot,
   discoverSockets,
   startTmuxTopology,
-  tmuxCommand,
-  runTmux,
   tmuxSocketRoots,
   classifyPaneOwner,
   classifyBackgroundJobPane,
@@ -139,90 +157,6 @@ test("tmux launch command decoding never evaluates or accepts unknown shell esca
   assert.equal(decodeTmuxLaunchCommand('"bad" suffix"'), undefined);
   assert.equal(decodeTmuxLaunchCommand('"bad\\"'), undefined);
   assert.equal(decodeTmuxLaunchCommand("unquoted"), undefined);
-});
-
-test("polling and mutations other than new-session never create scopes", () => {
-  for (const action of [
-    "display-message",
-    "list-sessions",
-    "list-panes",
-    "new-window",
-    "split-window",
-    "select-layout",
-    "kill-pane",
-  ]) {
-    assert.deepEqual(
-      tmuxCommand(
-        "/socket",
-        [action, "-t", "@1"],
-        { PASEO_TMUX_SYSTEMD_RUN: "/nix/store/systemd/bin/systemd-run" },
-        "linux",
-      ),
-      {
-        command: "tmux",
-        args: ["-u", "-S", "/socket", action, "-t", "@1"],
-      },
-    );
-  }
-});
-
-test("unset scope configuration and non-Linux preserve direct launch behavior", () => {
-  const expected = { command: "tmux", args: ["-u", "-S", "/socket", "new-session", "-d"] };
-  assert.deepEqual(tmuxCommand("/socket", ["new-session", "-d"], {}, "linux"), expected);
-  assert.deepEqual(
-    tmuxCommand(
-      "/socket",
-      ["new-session", "-d"],
-      { PASEO_TMUX_SYSTEMD_RUN: "/configured" },
-      "darwin",
-    ),
-    expected,
-  );
-  assert.throws(
-    () =>
-      tmuxCommand("/socket", ["new-session"], { PASEO_TMUX_SYSTEMD_RUN: "systemd-run" }, "linux"),
-    /absolute executable/,
-  );
-});
-
-test("scope failure propagates without direct fallback; successful stdout is preserved", async (t) => {
-  const previous = process.env.PASEO_TMUX_SYSTEMD_RUN;
-  process.env.PASEO_TMUX_SYSTEMD_RUN = "/nix/store/test-systemd/bin/systemd-run";
-  t.after(() => {
-    if (previous === undefined) delete process.env.PASEO_TMUX_SYSTEMD_RUN;
-    else process.env.PASEO_TMUX_SYSTEMD_RUN = previous;
-  });
-  const calls = [];
-  const failure = new Error("user manager unavailable");
-  await assert.rejects(
-    runTmux("/socket", ["new-session", "-d"], async (command, args) => {
-      calls.push({ command, args });
-      throw failure;
-    }),
-    (error) => error === failure,
-  );
-  assert.deepEqual(calls, [
-    {
-      command: process.env.PASEO_TMUX_SYSTEMD_RUN,
-      args: [
-        "--user",
-        "--scope",
-        "--quiet",
-        "--collect",
-        "--",
-        "tmux",
-        "-u",
-        "-S",
-        "/socket",
-        "new-session",
-        "-d",
-      ],
-    },
-  ]);
-  assert.equal(
-    await runTmux("/socket", ["new-session", "-P"], async () => "$2\x1f@3\n"),
-    "$2\x1f@3",
-  );
 });
 
 function snapshot() {
@@ -336,6 +270,7 @@ async function fixture(t) {
   current.socket = path.join(home, "socket");
   const options = {
     paseoHome: home,
+    hcSnapshot: async () => [],
     launchDirectory: path.join(home, "launches"),
     projectRegistry: projects,
     workspaceRegistry: workspaces,
@@ -371,6 +306,43 @@ async function fixture(t) {
       }
       return "";
     },
+  };
+  options.backend = {
+    createPane: async (socket, container, launch) => ({
+      paneId: await options.run(socket, [
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        container,
+        "-c",
+        launch.cwd,
+        ...Object.entries(launch.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+      ]),
+    }),
+    createContainer: async (socket, root, launch) => {
+      const result = await options.run(socket, [
+        launch.newRoot ? "new-session" : "new-window",
+        "-d",
+        "-P",
+        "-F",
+        "ids",
+        ...(root ? ["-t", `${root}:`] : []),
+        "-c",
+        launch.cwd,
+        ...(launch.name ? ["-n", launch.name] : []),
+      ]);
+      const [rootId, containerId] = launch.newRoot ? result.split("\x1f") : [root, result];
+      return { rootId, containerId, paneId: "%9" };
+    },
+    setTitle: (socket, target, title) =>
+      options.run(socket, ["rename-window", "-t", target.id, title]),
+    setLayout: (socket, id) => options.run(socket, ["select-layout", "-t", id, "tiled"]),
+    closePane: (socket, id) => options.run(socket, ["kill-pane", "-t", id]),
+    closeContainer: (socket, id) => options.run(socket, ["kill-window", "-t", id]),
+    closeRootContainer: (socket, id) => options.run(socket, ["kill-session", "-t", id]),
   };
   const topology = new TmuxTopology(options);
   t.after(() => topology.stop());
@@ -458,6 +430,89 @@ test("import uses real schema, is idempotent, agent panes never get terminal res
   const index = JSON.parse(await fs.readFile(path.join(f.home, "tmux-topology.json"), "utf8"));
   assert.equal(index.placements.length, 2);
   assert.equal(JSON.stringify(index).includes("token"), false);
+});
+
+test("hc discovery ignores unmanaged runtimes without adopting or inspecting their terminals", async (t) => {
+  const { readManagedHc } = await import(
+    pathToFileURL(path.join(install, "packages/server/dist/server/server/managed-hc-topology.js"))
+      .href
+  );
+  const home = await fs.mkdtemp(path.join(tmpdir(), "paseo-unmanaged-hc-"));
+  const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = path.join(home, "agent");
+  const directory = path.join(home, ".pi/paseo-bridge/runtimes");
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  await fs.writeFile(
+    path.join(directory, "root.json"),
+    JSON.stringify({
+      managed: false,
+      sessionFile: "/not-a-worker/session.jsonl",
+      presentation: { backend: "hc", socketPath: "/not-a-managed-core", address: "t1", herdr: {} },
+    }),
+    { mode: 0o600 },
+  );
+  assert.deepEqual(
+    await readManagedHc(
+      () => assert.fail("unmanaged runtime inspected"),
+      new Map(),
+      (error) => {
+        throw error;
+      },
+    ),
+    [],
+  );
+});
+
+test("managed hc groups use shared IDs and local attach close cannot mutate hosted work", async (t) => {
+  const { hcTerminalId, herdrProjectId, herdrWorkspaceId } = await import(
+    pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
+      .href
+  );
+  const f = await fixture(t);
+  const presentation = {
+    backend: "hc",
+    socketPath: "/private/hc.sock",
+    address: "t7",
+    herdr: {
+      backend: "herdr",
+      socketPath: "/private/herdr.sock",
+      socketInode: "123",
+      workspaceId: "ws1",
+      tabId: "ws1:t2",
+      paneId: "pane3",
+    },
+  };
+  f.options.hcSnapshot = async () => [{ presentation, cwd: "/same", name: "Private job" }];
+  f.options.hcExecutable = "/private/bin/hc";
+  await f.topology.start();
+  const id = hcTerminalId(presentation);
+  const workspaceId = herdrWorkspaceId(presentation.herdr);
+  assert.equal(f.topology.hasWorkspace(workspaceId), true);
+  assert.equal(f.topology.hasWorkspace("wks_herdr_unknown"), false);
+  assert.equal((await f.workspaces.get(workspaceId)).projectId, herdrProjectId(presentation.herdr));
+  assert.deepEqual(f.creates.at(-1), {
+    id,
+    cwd: "/same",
+    workspaceId,
+    name: "Private job",
+    command: "/private/bin/hc",
+    args: ["attach", "t7"],
+    env: { HC_SOCKET: "/private/hc.sock" },
+  });
+  await f.topology.reconcile();
+  assert.equal(f.creates.filter((input) => input.id === id).length, 1);
+  assert.equal(await f.topology.closeTerminal(id), true);
+  assert.deepEqual(f.detaches, [id]);
+  await assert.rejects(f.topology.closeWorkspace(workspaceId));
+  assert.deepEqual(f.calls, []);
 });
 
 test("ordinary→agent and pane move detach proxies only, never kill user panes", async (t) => {
@@ -1667,6 +1722,41 @@ test("snapshot reader parses immutable IDs and infrastructure tags without live 
       "",
     ].join(sep);
   };
+  Object.assign(run, {
+    serverProcess: () => run(socket, ["display-message"]),
+    listRootContainers: async () =>
+      (await run(socket, ["list-sessions"])).split("\n").map((line) => {
+        const [rootId, name, cwd, pi, paseo] = line.split(sep);
+        return {
+          rootId,
+          name,
+          cwd,
+          tags: { "@pi_infrastructure": pi, "@paseo_infrastructure": paseo },
+        };
+      }),
+    listTopologyPanes: async (_socket, tags) => {
+      const f = (await run(socket, ["list-panes", tags.map((tag) => `#{${tag}}`).join(sep)])).split(
+        sep,
+      );
+      return [
+        {
+          rootId: f[0],
+          containerId: f[1],
+          containerName: f[2],
+          paneId: f[3],
+          cwd: f[4],
+          currentCommand: f[5],
+          tags: Object.fromEntries(
+            tags.map((tag, index) => [tag, f[[6, 7, 8, 9, 10, 11, 12, 15][index]]]),
+          ),
+          title: f[13],
+          processId: f[14],
+          exited: f[16] === "1",
+          command: f[17],
+        },
+      ];
+    },
+  });
   const s = await readSnapshot(socket, run, async () => ({ startToken: "abcd:1234", state: "S" }));
   assert.match(s.serverId, new RegExp(`^${process.pid}:`));
   assert.equal(s.sessions[1].infrastructure, true);

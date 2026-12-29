@@ -1,6 +1,11 @@
 import { describe, expect, test, vi } from "vitest";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
-import { TmuxTopology, readSnapshot, runTmux, type Placement } from "./tmux-topology.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { TmuxTopology, readSnapshot, type Placement } from "./tmux-topology.js";
+const exec = promisify(execFile);
+const runTmux = async (socket: string, args: string[]) =>
+  (await exec("tmux", ["-S", socket, ...args])).stdout;
 import { createTestLogger } from "../test-utils/test-logger.js";
 
 describe("tmux topology agent environment", () => {
