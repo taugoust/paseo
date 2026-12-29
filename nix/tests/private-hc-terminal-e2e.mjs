@@ -508,6 +508,7 @@ try {
       resolveReady = resolve;
     });
     let inputSent = false;
+    let lastCapture = "null";
     const replay = new Promise((resolve) => {
       resolveReplay = resolve;
     });
@@ -523,12 +524,16 @@ try {
       output += new TextDecoder().decode(data);
       if (output.includes(readyPrompt)) resolveReady();
       if (inputSent && event.type === "output") {
-        void client
-          .captureTerminal(terminalId, { stripAnsi: true })
-          .then(
-            (capture) => capture.lines.join("\n").includes(expected) && resolveOutput(),
-            rejectOutput,
-          );
+        void client.captureTerminal(terminalId, { stripAnsi: true }).then(
+          (capture) => {
+            lastCapture = JSON.stringify(capture, null, 2);
+            return capture.lines.join("\n").includes(expected) && resolveOutput();
+          },
+          (error) => {
+            lastCapture = JSON.stringify(error, Object.getOwnPropertyNames(error), 2);
+            rejectOutput(error);
+          },
+        );
       }
     });
     try {
@@ -543,6 +548,7 @@ try {
       await within(complete, `attach output missing ${expected}`);
     } finally {
       await writeFile(join(root, `${terminalId}-attach.txt`), output);
+      await writeFile(join(root, `${terminalId}-capture-attach.txt`), lastCapture);
     }
     if (dimensions) await within(dimensions, "hc did not observe 97x31 resize");
     await subscription.release();
