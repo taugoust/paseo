@@ -178,36 +178,42 @@ async function listWorkspaceAgents(
   return { archivedAgents, agentIdsToArchive };
 }
 
-/** Runs agent.archive.before for each agent before a workspace archive changes anything. */
+/**
+ * Runs agent.archive.before for each workspace agent not yet in `admitted` and returns the
+ * grown set. Call it again right before teardown: agents can be created while a hook waits.
+ */
 export async function admitWorkspaceAgentArchives(
   dependencies: Pick<ArchiveDependencies, "agentManager" | "agentStorage" | "sessionLogger">,
   workspaceIds: readonly string[],
+  admitted: ReadonlySet<string> = new Set(),
 ): Promise<Set<string>> {
-  const admitted = new Set<string>();
+  const next = new Set(admitted);
   for (const workspaceId of workspaceIds) {
     const { agentIdsToArchive } = await listWorkspaceAgents(dependencies, workspaceId);
     for (const agentId of agentIdsToArchive) {
-      await dependencies.agentManager.awaitArchiveBefore(agentId);
-      admitted.add(agentId);
+      await dependencies.agentManager.awaitArchiveBefore(agentId, next);
+      next.add(agentId);
     }
   }
-  return admitted;
+  return next;
 }
 
-// Tears down everything OWNED by a single workspace record: its live agents,
+// Tears down everything OWNED by a single workspace record: its admitted agents,
 // its persisted-but-not-running agent snapshots, and its terminals. Scoped by
 // workspaceId so a sibling workspace sharing the same directory is untouched.
-// An agent missing from `admitted` runs its own agent.archive.before. Returns the set of archived agent ids.
+// Agents missing from `admitted` are left alone. Returns the set of archived agent ids.
 export async function archiveWorkspaceContents(
   dependencies: ArchiveWorkspaceContentsDependencies,
   workspaceId: string,
-  archivedAt = new Date().toISOString(),
-  options?: { actorAgentId?: string; admitted?: ReadonlySet<string> },
+  archivedAt: string,
+  options: { actorAgentId?: string; admitted: ReadonlySet<string> },
 ): Promise<Set<string>> {
-  const { archivedAgents, agentIdsToArchive } = await listWorkspaceAgents(
+  const { archivedAgents, agentIdsToArchive: listedIds } = await listWorkspaceAgents(
     dependencies,
     workspaceId,
   );
+  const agentIdsToArchive = listedIds.filter((id) => options.admitted.has(id));
+  for (const id of listedIds) if (!options.admitted.has(id)) archivedAgents.delete(id);
   const [agentResults, [terminalResult]] = await Promise.all([
     Promise.allSettled(
       agentIdsToArchive.map((agentId) =>

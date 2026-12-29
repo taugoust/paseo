@@ -777,6 +777,12 @@ async function archiveTargetRecords(
 ): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
   const archivedAgents = new Set<string>();
   const archivedWorkspaceIds: string[] = [];
+  const admitted = await admitWorkspaceAgentArchives(
+    dependencies,
+    targetWorkspaceIds,
+    options.admitted,
+  );
+  options.checkpoint();
 
   const results = await Promise.allSettled(
     targetWorkspaceIds.map(async (workspaceId) => {
@@ -784,7 +790,7 @@ async function archiveTargetRecords(
         dependencies,
         workspaceId,
         options.archivedAt,
-        { admitted: options.admitted, actorAgentId: options.actorAgentId },
+        { admitted, actorAgentId: options.actorAgentId },
       );
       // Agents and terminals are down, the record is not: an abort here leaves the workspace
       // listed, and cancellation restores agents carrying this operation stamp.

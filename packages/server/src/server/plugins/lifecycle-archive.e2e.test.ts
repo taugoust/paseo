@@ -78,23 +78,49 @@ test("archive awaits vetoes before changing live or stored agents and publishes 
         expect(daemon.daemon.agentManager.getAgent(agent.id)?.session).toBe(sessions[index]);
       }
     };
+    const nextHook = async () => {
+      const response = await entered.promise;
+      entered = Promise.withResolvers<ServerResponse>();
+      return response;
+    };
     const refusal = "Managed worker refuses archive";
     for (const archive of [
       () => expect(client.archiveAgent(live.id)).rejects.toThrow(refusal),
       () => expect(client.archiveAgent(closed.id)).rejects.toThrow(refusal),
-      async () => {
-        const result = await client.archiveWorkspace(workspace.id, undefined, { force: true });
-        expect(result.error).toContain(refusal);
-      },
     ]) {
       const refused = archive();
-      const response = await entered.promise;
+      const response = await nextHook();
       await expectUnarchived();
       response.writeHead(409).end();
       await refused;
       await expectUnarchived();
-      entered = Promise.withResolvers<ServerResponse>();
     }
+    const terminal = await client.createTerminal(directory, "kept", undefined, {
+      workspaceId: workspace.id,
+    });
+    const refused = client.archiveWorkspace(workspace.id, undefined, { force: true });
+    const first = await nextHook();
+    const late = await client.createAgent({
+      provider: "claude",
+      cwd: directory,
+      workspaceId: workspace.id,
+    });
+    first.end();
+    (await nextHook()).end();
+    const lateHook = await nextHook();
+    expect(lateHook.req.url).toBe(`/${late.id}`);
+    lateHook.writeHead(409).end();
+    expect((await refused).error).toContain(refusal);
+    await expectUnarchived();
+    expect((await client.fetchAgent(late.id))!.agent.archivedAt).toBeNull();
+    expect(daemon.daemon.agentManager.getAgent(late.id)).not.toBeNull();
+    const terminals = await client.listTerminals(directory, undefined, {
+      workspaceId: workspace.id,
+    });
+    expect(terminals.terminals.map((entry) => entry.id)).toContain(terminal.terminal!.id);
+    expect((await client.fetchWorkspaces()).entries.map((entry) => entry.id)).toContain(
+      workspace.id,
+    );
     allowArchive = true;
     await client.archiveAgent(live.id);
     await client.archiveWorkspace(workspace.id);
@@ -107,7 +133,7 @@ test("archive awaits vetoes before changing live or stored agents and publishes 
             .map((entry) => JSON.parse(entry.message).data.agent.id)
             .sort();
         })
-        .toEqual([live.id, closed.id].sort());
+        .toEqual([live.id, closed.id, late.id].sort());
     }
   } finally {
     gate.closeAllConnections();

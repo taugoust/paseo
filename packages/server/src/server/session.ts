@@ -5354,9 +5354,10 @@ export class Session {
       if (activeWorkspaceIds.length > 0) {
         await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
       }
+      const frozen = await admitWorkspaceAgentArchives(contents, activeWorkspaceIds, admitted);
       for (const workspaceId of activeWorkspaceIds) {
         const archivedAt = new Date().toISOString();
-        await archiveWorkspaceContents(contents, workspaceId, archivedAt, { admitted });
+        await archiveWorkspaceContents(contents, workspaceId, archivedAt, { admitted: frozen });
         await this.archiveWorkspaceRecord(workspaceId, archivedAt);
         removedWorkspaceIds.push(workspaceId);
       }
