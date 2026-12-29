@@ -178,10 +178,13 @@ await writeFile(
     },
   }),
 );
+const providerEntry = join(env.PI_CODING_AGENT_DIR, "extensions/parity-provider.ts");
 await writeFile(
   join(env.PI_CODING_AGENT_DIR, "settings.json"),
   JSON.stringify({
     packages: [claudeBridge, bridge],
+    // Pi's root extensions/index.ts takes precedence over sibling auto-discovery.
+    extensions: [providerEntry],
     defaultProvider: "harness-test",
     defaultModel: "mock",
     defaultThinkingLevel: "off",
@@ -270,7 +273,6 @@ const checkBoundary = () =>
 checkBoundary();
 // Match pi-unsafe.sh/pi-unsafe-linux.sh with guardUnsafeWithPermissionGate=false.
 // PI_AUTO_GOAL_WORKER_BIN is deliberately omitted: this E2E uses native workers, not AgentSH.
-const providerEntry = join(env.PI_CODING_AGENT_DIR, "extensions/parity-provider.ts");
 const launchGuard = join(root, "launch-guard.mjs");
 await writeFile(
   launchGuard,
@@ -686,7 +688,18 @@ export default async (pi) => {
       throw error;
     }
   });
-  const argv = [privatePi, "--session", rootSession, "PRIVATE_ROOT_READY"];
+  const argv = [
+    privatePi,
+    "--provider",
+    "harness-test",
+    "--model",
+    "mock",
+    "--thinking",
+    "off",
+    "--session",
+    rootSession,
+    "PRIVATE_ROOT_READY",
+  ];
   if (backend === "herdr") {
     run("hc", ["server", "start"]);
     await start("herdr", ["--session", "parity", "server"], /api socket:/);
