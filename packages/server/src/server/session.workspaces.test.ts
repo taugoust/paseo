@@ -625,6 +625,7 @@ function createSessionForWorkspaceTests(
     getSessionStoreProviders: (provider: string) => [provider],
     getAgent: () => null,
     getLastAssistantMessage: async () => null,
+    awaitArchiveBefore: async () => {},
     archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
     archiveSnapshot: async () => ({}),
     unarchiveSnapshot: async () => true,
@@ -1810,6 +1811,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: () => null,
+        awaitArchiveBefore: async () => {},
         archiveAgentForClient: async () => {
           const archivedAt = new Date().toISOString();
           Object.assign(archivedRecord, {
@@ -2261,6 +2263,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-1" ? { id: agentId } : null),
+        awaitArchiveBefore: async () => {},
         archiveAgentForClient,
         notifyAgentState: () => {},
       }),
@@ -2359,7 +2362,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
     requestId: "req-close-items",
   });
 
-  expect(archiveAgentForClient).toHaveBeenCalledWith("agent-1");
+  expect(archiveAgentForClient).toHaveBeenCalledWith("agent-1", { admitted: new Set(["agent-1"]) });
   expect(killTerminal).toHaveBeenCalledWith("term-1");
   expect(emitted.find((message) => message.type === "close_items_response")?.payload).toEqual({
     agents: [{ agentId: "agent-1", archivedAt }],
@@ -2435,6 +2438,7 @@ test("close_items_request archives stored agents that are not currently loaded",
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-live" ? { id: agentId } : null),
+        awaitArchiveBefore: async () => {},
         archiveAgentForClient: async (agentId: string) => {
           if (agentId === "agent-live") {
             liveRecord.archivedAt = liveArchivedAt;
@@ -2603,6 +2607,7 @@ test("close_items_request continues after an archive failure", async () => {
         listAgents: () => [],
         getAgent: (agentId: string) =>
           agentId === "agent-bad" || agentId === "agent-good" ? { id: agentId } : null,
+        awaitArchiveBefore: async () => {},
         archiveAgentForClient: async (agentId: string) => {
           if (agentId === "agent-bad") {
             throw new Error("archive failed");

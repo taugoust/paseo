@@ -1,13 +1,22 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
-test("closing and archiving agents publish their distinct lifecycle hooks once", async () => {
+test("archive awaits vetoes before changing live or stored agents and publishes after hooks once", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-archive-hooks-"));
+  let entered = Promise.withResolvers<ServerResponse>();
+  let allowArchive = false;
+  const gate = createServer((_request, response) => {
+    if (allowArchive) response.end();
+    else entered.resolve(response);
+  });
+  await new Promise<void>((resolve) => gate.listen(0, "127.0.0.1", resolve));
+  const address = gate.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP hook gate");
   const daemon = await createTestPaseoDaemon({ daemonVersion: "0.14.0-beta.1" });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -17,9 +26,24 @@ test("closing and archiving agents publish their distinct lifecycle hooks once",
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
     await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(
-      fileURLToPath(new URL("../../../../../plugin-examples/lifecycle-logger", import.meta.url)),
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ id: "lifecycle-logger", requirements: { paseo: ">=0.14.0-beta.1" } }),
     );
+    await writeFile(
+      path.join(directory, "index.server.ts"),
+      `export default function contribute(server) {
+      server.addHook("agent.archive.before", async ({ agent }) => {
+        const response = await fetch("http://127.0.0.1:${address.port}/" + agent.id);
+        if (!response.ok) throw new Error("Managed worker refuses archive");
+      });
+      for (const hook of ["agent.close.after", "agent.archive.after"]) {
+        server.addHook(hook, async (data) => console.log(JSON.stringify({ hook, data })));
+      }
+      return () => {};
+    }`,
+    );
+    await client.installDirectoryPlugin(directory);
     const created = await client.createWorkspace({
       source: { kind: "directory", path: directory },
     });
@@ -38,38 +62,56 @@ test("closing and archiving agents publish their distinct lifecycle hooks once",
     await daemon.daemon.agentManager.closeAgent(closed.id);
     await daemon.daemon.agentManager.closeAgent(closed.id);
     expect(daemon.daemon.agentManager.getAgent(closed.id)).toBeNull();
-    await expect
-      .poll(async () => {
-        const logs = await client.getPluginLogs("lifecycle-logger");
-        return logs
-          .filter((entry) => entry.message.startsWith('{"hook":"agent.close.after"'))
-          .map((entry) => JSON.parse(entry.message).data.agent.id);
-      })
-      .toEqual([closed.id]);
+    await client.sendMessage(live.id, "Run: rm -f permission.txt");
+    await client.waitForAgentUpsert(live.id, (agent) => agent.pendingPermissions.length > 0);
+    const agents = [live, closed];
+    const sessions = agents.map((agent) => daemon.daemon.agentManager.getAgent(agent.id)?.session);
+    const statuses = await Promise.all(
+      agents.map(async (agent) => (await client.fetchAgent(agent.id))!.agent.status),
+    );
+    expect(statuses[0]).toBe("running");
+    const expectUnarchived = async () => {
+      for (const [index, agent] of agents.entries()) {
+        const fetched = (await client.fetchAgent(agent.id))!.agent;
+        expect(fetched.archivedAt).toBeNull();
+        expect(fetched.status).toBe(statuses[index]);
+        expect(daemon.daemon.agentManager.getAgent(agent.id)?.session).toBe(sessions[index]);
+      }
+    };
+    const refusal = "Managed worker refuses archive";
+    for (const archive of [
+      () => expect(client.archiveAgent(live.id)).rejects.toThrow(refusal),
+      () => expect(client.archiveAgent(closed.id)).rejects.toThrow(refusal),
+      async () => {
+        const result = await client.archiveWorkspace(workspace.id, undefined, { force: true });
+        expect(result.error).toContain(refusal);
+      },
+    ]) {
+      const refused = archive();
+      const response = await entered.promise;
+      await expectUnarchived();
+      response.writeHead(409).end();
+      await refused;
+      await expectUnarchived();
+      entered = Promise.withResolvers<ServerResponse>();
+    }
+    allowArchive = true;
+    await client.archiveAgent(live.id);
     await client.archiveWorkspace(workspace.id);
-    await expect
-      .poll(async () => {
-        const logs = await client.getPluginLogs("lifecycle-logger");
-        return logs
-          .filter((entry) => {
-            return entry.message.startsWith('{"hook":"agent.archive.after"');
-          })
-          .map((entry) => {
-            return JSON.parse(entry.message).data.agent.id;
-          })
-          .sort();
-      })
-      .toEqual([live.id, closed.id].sort());
-    await expect
-      .poll(async () => {
-        const logs = await client.getPluginLogs("lifecycle-logger");
-        return logs
-          .filter((entry) => entry.message.startsWith('{"hook":"agent.close.after"'))
-          .map((entry) => JSON.parse(entry.message).data.agent.id)
-          .sort();
-      })
-      .toEqual([live.id, closed.id].sort());
+    for (const hook of ["agent.close.after", "agent.archive.after"]) {
+      await expect
+        .poll(async () => {
+          const logs = await client.getPluginLogs("lifecycle-logger");
+          return logs
+            .filter((entry) => entry.message.startsWith(`{"hook":"${hook}"`))
+            .map((entry) => JSON.parse(entry.message).data.agent.id)
+            .sort();
+        })
+        .toEqual([live.id, closed.id].sort());
+    }
   } finally {
+    gate.closeAllConnections();
+    await new Promise<void>((resolve) => gate.close(() => resolve()));
     await client.close();
     await daemon.close();
     await rm(directory, { recursive: true, force: true });

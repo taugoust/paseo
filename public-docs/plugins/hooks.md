@@ -62,6 +62,7 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 | `agent.create.after`       | no    | `{ agent }`                                            |                                                                        |
 | `agent.open.before`        | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
 | `agent.close.after`        | no    | `{ agent }`                                            |                                                                        |
+| `agent.archive.before`     | yes   | `{ agent }`                                            | Nothing; throw to refuse archive                                       |
 | `agent.archive.after`      | no    | `{ agent, archivedAt }`                                |                                                                        |
 | `agent.turn.before`        | no    | `{ agent, turnId }`                                    |                                                                        |
 | `agent.turn.after`         | no    | `{ agent, turnId, outcome }`                           |                                                                        |
@@ -682,6 +683,15 @@ server.addHook("agent.close.after", async ({ agent }) => {
   console.log(agent);
 });
 ```
+
+## agent.archive.before
+
+Receives `{ agent }` for live and stored-only agents. Paseo awaits the handler before canceling a turn,
+closing the provider or its pane, or saving archive state. Workspace archives, forced or not, await it for
+their agents before closing the workspace, and a refusal leaves the workspace open. Throw to refuse archive;
+the error reaches the caller and the agent stays unarchived. Internal helpers do not fire this hook.
+For a child archived with its parent, the hook runs inside the child's lifecycle lane; do not await
+another lifecycle mutation of that agent.
 
 ## agent.archive.after
 

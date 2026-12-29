@@ -71,6 +71,8 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
       : ({ status: "not_running" } as const);
   }
 
+  async awaitArchiveBefore(): Promise<void> {}
+
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
     this.archivedAgentIds.push(agentId);
     const archivedAt = "2026-05-10T10:00:00.000Z";

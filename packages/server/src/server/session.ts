@@ -282,6 +282,7 @@ import { DownloadTokenStore } from "./file-download/token-store.js";
 import type { PushNotifications } from "./push/index.js";
 import {
   archivePersistedWorkspaceRecord,
+  admitWorkspaceAgentArchives,
   archiveWorkspaceContents,
   unarchiveWorkspaceAgents,
   type ArchiveDependencies,
@@ -5340,6 +5341,14 @@ export class Session {
       requestId,
     } = input;
 
+    const contents = {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      killTerminalsForWorkspace: (id: string) =>
+        this.terminalController.killTerminalsForWorkspace(id),
+      sessionLogger: this.sessionLogger,
+    };
+    const admitted = await admitWorkspaceAgentArchives(contents, activeWorkspaceIds);
     this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
     try {
       if (activeWorkspaceIds.length > 0) {
@@ -5347,17 +5356,7 @@ export class Session {
       }
       for (const workspaceId of activeWorkspaceIds) {
         const archivedAt = new Date().toISOString();
-        await archiveWorkspaceContents(
-          {
-            agentManager: this.agentManager,
-            agentStorage: this.agentStorage,
-            killTerminalsForWorkspace: (id) =>
-              this.terminalController.killTerminalsForWorkspace(id),
-            sessionLogger: this.sessionLogger,
-          },
-          workspaceId,
-          archivedAt,
-        );
+        await archiveWorkspaceContents(contents, workspaceId, archivedAt, { admitted });
         await this.archiveWorkspaceRecord(workspaceId, archivedAt);
         removedWorkspaceIds.push(workspaceId);
       }

@@ -123,8 +123,10 @@ export interface PluginArchiveWarning {
   code?: string;
 }
 
-/** Waiting checks that report warnings instead of changing a request. */
+/** Waiting checks that do not change a request. */
 export interface PluginHookChecks {
+  /** Throw to refuse archive before cancellation, runtime teardown or persistence. */
+  "agent.archive.before": { payload: { agent: PluginHookAgent } };
   /**
    * Runs before a non-forced archive and when a client previews one. Report what archiving would
    * destroy or interrupt; change nothing. Any warning blocks the archive until the user forces it.
@@ -313,6 +315,7 @@ export const pluginHookRegistry = {
   "agent.create.after": { waits: false },
   "agent.open.before": { waits: true },
   "agent.close.after": { waits: false },
+  "agent.archive.before": { waits: true },
   "agent.archive.after": { waits: false },
   "agent.turn.before": { waits: false },
   "agent.turn.after": { waits: false },

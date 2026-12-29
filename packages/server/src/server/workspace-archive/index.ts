@@ -6,6 +6,7 @@ import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 import { createRealpathAwarePathMatcher } from "../../utils/path.js";
 import { runWithGitCommandPriority } from "../../utils/run-git-command.js";
 import {
+  admitWorkspaceAgentArchives,
   archiveWorkspaceContents,
   WorkspaceArchiveCanceledError,
   type ActiveWorkspaceRef,
@@ -359,6 +360,8 @@ export function createWorkspaceArchive(
         }
       }
 
+      const admitted = await admitWorkspaceAgentArchives(dependencies, targetWorkspaceIds);
+      checkpoint();
       await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
       checkpoint();
 
@@ -382,6 +385,7 @@ export function createWorkspaceArchive(
             requestId: request.requestId,
             checkpoint,
             archivedAt,
+            admitted,
             ...(request.actorAgentId ? { actorAgentId: request.actorAgentId } : {}),
           },
         );
@@ -767,6 +771,7 @@ async function archiveTargetRecords(
     requestId: string;
     checkpoint: () => void;
     archivedAt: string;
+    admitted: ReadonlySet<string>;
     actorAgentId?: string;
   },
 ): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
@@ -779,7 +784,7 @@ async function archiveTargetRecords(
         dependencies,
         workspaceId,
         options.archivedAt,
-        options.actorAgentId ? { actorAgentId: options.actorAgentId } : undefined,
+        { admitted: options.admitted, actorAgentId: options.actorAgentId },
       );
       // Agents and terminals are down, the record is not: an abort here leaves the workspace
       // listed, and cancellation restores agents carrying this operation stamp.
