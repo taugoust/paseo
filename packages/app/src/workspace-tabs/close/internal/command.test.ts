@@ -37,9 +37,15 @@ function createFakeDaemon() {
   const daemon = {
     requests,
     killSucceeds: true,
+    killError: undefined as string | undefined,
     async killTerminal(terminalId: string) {
       requests.push(["killTerminal", terminalId]);
-      return { terminalId, success: daemon.killSucceeds, requestId: "kill" };
+      return {
+        terminalId,
+        success: daemon.killSucceeds,
+        error: daemon.killError,
+        requestId: "kill",
+      };
     },
     async archiveAgent(agentId: string) {
       requests.push(["archiveAgent", agentId]);
@@ -455,18 +461,23 @@ describe("closing a terminal tab", () => {
     expect(daemon.requests).toEqual([]);
   });
 
-  it("refetches the terminal list when the daemon cannot kill the terminal", async () => {
-    const { closeTab, dialog, daemon, queryClient } = setup();
-    const tabId = openTerminal(queryClient);
-    daemon.killSucceeds = false;
-    dialog.answer(true);
+  it.each([undefined, "Active/starting or adopted background jobs: job-running"])(
+    "reports a refused close and refetches the terminal list (reason=%s)",
+    async (reason) => {
+      const { closeTab, dialog, daemon, queryClient, errors } = setup();
+      const tabId = openTerminal(queryClient);
+      daemon.killSucceeds = false;
+      daemon.killError = reason;
+      dialog.answer(true);
 
-    await closeTab(WORKSPACE_KEY, tabId);
+      await closeTab(WORKSPACE_KEY, tabId);
 
-    await vi.waitFor(() =>
-      expect(queryClient.getQueryState(TERMINALS_KEY)?.isInvalidated).toBe(true),
-    );
-  });
+      await vi.waitFor(() =>
+        expect(queryClient.getQueryState(TERMINALS_KEY)?.isInvalidated).toBe(true),
+      );
+      expect(errors).toEqual([reason ?? "Unable to close terminal"]);
+    },
+  );
 
   it("reports the tab as closing while its prompt is open and asks only once", async () => {
     const { closeTab, closing, dialog, queryClient } = setup();

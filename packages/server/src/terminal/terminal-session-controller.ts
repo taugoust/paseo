@@ -1,4 +1,5 @@
 import { getTmuxTopology } from "../server/tmux-topology.js";
+import { getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import type pino from "pino";
 import type {
   OwnedSubscription,
@@ -840,11 +841,17 @@ export class TerminalSessionController {
       this.sessionLogger.warn({ err: error }, "Could not close tmux pane");
       this.emit({
         type: "kill_terminal_response",
-        payload: { terminalId: msg.terminalId, success: false, requestId: msg.requestId },
+        payload: {
+          terminalId: msg.terminalId,
+          success: false,
+          error: getErrorMessageOr(error, "Unable to close terminal"),
+          requestId: msg.requestId,
+        },
       });
       return;
     }
     let success = closedTmux;
+    let errorMessage: string | undefined;
     if (this.terminalManager) {
       try {
         this.detachStream(msg.terminalId, { emitExit: true });
@@ -855,6 +862,7 @@ export class TerminalSessionController {
           { err: error, terminalId: msg.terminalId },
           "Failed to kill terminal",
         );
+        errorMessage = getErrorMessageOr(error, "Unable to close terminal");
       }
     }
     this.emit({
@@ -862,6 +870,7 @@ export class TerminalSessionController {
       payload: {
         terminalId: msg.terminalId,
         success,
+        error: errorMessage,
         requestId: msg.requestId,
       },
     });

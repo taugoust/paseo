@@ -142,7 +142,8 @@ export function createTerminalActions(
       },
       kill: async (requestId) => {
         const result = await client().killTerminal(id, requestId);
-        if (!result.success) throw new Error(`Failed to kill terminal ${id}`);
+        // COMPAT(killTerminalError): added in v0.22.0, remove after 2027-06-29 once daemon floor includes refusal errors.
+        if (!result.success) throw new Error(result.error ?? `Failed to kill terminal ${id}`);
         current = null;
       },
     };
