@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripTypeScriptTypes } from "node:module";
 import { createHash } from "node:crypto";
+import net from "node:net";
 
 // Use the shipped registry schema, not a permissive test-only copy. No tmux command
 // is executed: every topology process boundary is injected below.
@@ -442,15 +443,16 @@ test("import uses real schema and is idempotent; an agent pane gets one interact
   assert.equal(JSON.stringify(index).includes("token"), false);
 });
 
-test("a registered Pi in a Herdr pane is an agent with an interactive terminal and is never archived while live", async (t) => {
-  const { presentationTerminalId, herdrWorkspaceId } = await import(
+test("a registered Pi in a Herdr pane is an agent with an interactive terminal and is never archived while live; a viewerless hc job keeps its workspace", async (t) => {
+  const { presentationTerminalId, herdrWorkspaceId, hcTerminalId } = await import(
     pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
       .href
   );
   const f = await fixture(t);
-  const home = process.env.HOME;
-  t.after(() => (process.env.HOME = home));
+  const { HOME, PI_CODING_AGENT_DIR } = process.env;
+  t.after(() => Object.assign(process.env, { HOME, PI_CODING_AGENT_DIR }));
   process.env.HOME = f.home;
+  process.env.PI_CODING_AGENT_DIR = path.join(f.home, "agent");
   const runtimes = path.join(f.home, ".pi/paseo-bridge/runtimes");
   await fs.mkdir(runtimes, { recursive: true, mode: 0o700 });
   await fs.chmod(f.home, 0o700);
@@ -495,6 +497,48 @@ test("a registered Pi in a Herdr pane is an agent with an interactive terminal a
     new HerdrTopologyBackend({ executable: "/private/herdr", hcExecutable: "/private/hc" }),
     { snapshot: async () => structuredClone(state) },
   );
+  // A job whose Herdr viewer was closed: its hc terminal is still live.
+  const jobId = `job-${"b".repeat(24)}`;
+  const job = path.join(f.home, "agent/state/background-jobs-v1/jobs", jobId);
+  const hcSocket = path.join(f.home, "hc", "hc.sock");
+  await fs.mkdir(job, { recursive: true, mode: 0o700 });
+  await fs.mkdir(path.dirname(hcSocket), { mode: 0o700 });
+  const hosted = { backend: "hc", socketPath: hcSocket, address: "t7", herdr: presentation };
+  const write = (file, value) =>
+    fs.writeFile(path.join(job, file), JSON.stringify(value), { mode: 0o600 });
+  await write("launch.json", { presentation: hosted });
+  await write("metadata.json", { id: jobId, cwd: "/same", name: "Private job" });
+  const hc = net.createServer((connection) =>
+    connection.once("data", (line) => {
+      const { method } = JSON.parse(line);
+      const result =
+        method === "hello"
+          ? {
+              generation: 1,
+              methods: [
+                "terminal.run",
+                "terminal.get",
+                "terminal.list",
+                "terminal.read",
+                "terminal.kill",
+              ],
+            }
+          : {
+              terminals: [
+                {
+                  address: "t7",
+                  argv: [],
+                  cwd: "/same",
+                  state: "live",
+                  labels: { "pi.job": jobId },
+                },
+              ],
+            };
+      connection.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result }) + "\n");
+    }),
+  );
+  await new Promise((resolve) => hc.listen(hcSocket, resolve));
+  t.after(() => hc.close());
   const associations = [];
   const archived = [];
   Object.assign(f.options, {
@@ -508,16 +552,29 @@ test("a registered Pi in a Herdr pane is an agent with an interactive terminal a
   await f.topology.start();
   const workspaceId = herdrWorkspaceId(presentation);
   assert.deepEqual(associations, [["root-agent", workspaceId]]);
-  assert.deepEqual(f.creates.at(-1), {
-    id: presentationTerminalId(presentation),
-    cwd: "/same",
-    workspaceId,
-    name: "p1",
-    command: "/private/herdr",
-    args: ["terminal", "attach", "term1"],
-    env: { HERDR_SOCKET_PATH: socket },
-  });
+  assert.deepEqual(f.creates, [
+    {
+      id: presentationTerminalId(presentation),
+      cwd: "/same",
+      workspaceId,
+      name: "p1",
+      command: "/private/herdr",
+      args: ["terminal", "attach", "term1"],
+      env: { HERDR_SOCKET_PATH: socket },
+    },
+    {
+      id: hcTerminalId(hosted),
+      cwd: "/same",
+      workspaceId,
+      name: "Private job",
+      command: "/private/hc",
+      args: ["attach", "t7"],
+      env: { HC_SOCKET: hcSocket },
+    },
+  ]);
   await assert.rejects(f.topology.closeTerminal(presentationTerminalId(presentation)));
+  assert.equal(await f.topology.closeTerminal(hcTerminalId(hosted)), true);
+  assert.deepEqual(f.detaches, [hcTerminalId(hosted)]);
   state.panes = [];
   await f.topology.reconcile();
   assert.deepEqual(archived, []);
