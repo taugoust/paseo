@@ -743,22 +743,22 @@ export class TmuxTopology {
       const key = paneKey(snapshot, pane.observation);
       seen.add(key);
       const existing = this.paneTerminals.get(key);
-      if (pane.agent && pane.agentId) {
-        await this.options.associateAgent?.(pane.agentId, window.workspaceId);
-        const agentKey = snapshotId(snapshot, "agt", pane.id, pane.agentId);
-        this.retiredAgents.delete(pane.agentId);
-        this.paneAgents.set(agentKey, {
-          socket: snapshot.socket,
-          serverId: snapshot.serverId,
-          pane: pane.id,
-          agentId: pane.agentId,
-          workspaceId: window.workspaceId,
-        });
-      } else if (!pane.agent && pane.dead) {
-        // Each pane bridge is its own tmux control client. Dead panes pile up
-        // as workers finish, so bridging them can overload the tmux server.
+      // Each pane bridge is its own control client; Pi and dead panes need none.
+      if (pane.agent || pane.dead) {
         if (terminalManager.getTerminal(key)) terminalManager.killTerminal(key);
         this.paneTerminals.delete(key);
+        if (pane.agent && pane.agentId) {
+          await this.options.associateAgent?.(pane.agentId, window.workspaceId);
+          const agentKey = snapshotId(snapshot, "agt", pane.id, pane.agentId);
+          this.retiredAgents.delete(pane.agentId);
+          this.paneAgents.set(agentKey, {
+            socket: snapshot.socket,
+            serverId: snapshot.serverId,
+            pane: pane.id,
+            agentId: pane.agentId,
+            workspaceId: window.workspaceId,
+          });
+        }
         continue;
       }
       if (existing && existing.workspaceId !== window.workspaceId) {
@@ -1503,23 +1503,20 @@ export class TmuxTopology {
   }
   // Only the explicit UI/CLI close request calls this. Reconciliation and daemon
   // shutdown call the unmodified terminalManager.killTerminal (proxy detach only).
-  // A Pi's own terminal closes through the same graceful owner exit as archive.
-  async closeTerminal(terminalId: string): Promise<boolean> {
-    const owner = await this.serial(async () => {
+  closeTerminal(terminalId: string): Promise<boolean> {
+    return this.serial(async () => {
       const record = this.paneTerminals.get(terminalId);
       if (!record) return false;
       const placement = this.placements.get(record.workspaceId);
       if (!placement) throw new Error("Stale tmux terminal placement");
       const snapshot = await this.verify(record.socket, placement.tmuxServerId);
-      const pane = snapshot.panes.find((row) => paneKey(snapshot, row.observation) === terminalId);
-      if (pane?.agentId) return pane.agentId;
+      if (snapshot.panes.some((pane) => pane.id === record.pane && pane.agent))
+        throw new Error("A Pi is running in this pane; archive its chat instead");
       await this.backendFor(record.socket).closePane(record.socket, record.pane);
       this.paneTerminals.delete(terminalId);
       await this.persist();
       return true;
     });
-    if (typeof owner === "string") await this.options.archiveAgentOwner(owner);
-    return owner !== false;
   }
   async agentEnv(
     workspaceId: string | undefined,

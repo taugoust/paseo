@@ -807,13 +807,13 @@ export default async (pi) => {
   console.log(
     `PASS ${backend} root chat imported ${rootAgent.id} workspace=${rootAgent.workspaceId}`,
   );
-  const sendRoot = (text) => {
+  const sendPane = (pane, text) => {
     if (backend === "herdr") {
-      run("herdr", ["pane", "send-text", rootPane, text]);
-      run("herdr", ["pane", "send-keys", rootPane, "Enter"]);
+      run("herdr", ["pane", "send-text", pane, text]);
+      run("herdr", ["pane", "send-keys", pane, "Enter"]);
     } else {
-      run("tmux", ["-S", socket, "send-keys", "-t", rootPane, "-l", text]);
-      run("tmux", ["-S", socket, "send-keys", "-t", rootPane, "Enter"]);
+      run("tmux", ["-S", socket, "send-keys", "-t", pane, "-l", text]);
+      run("tmux", ["-S", socket, "send-keys", "-t", pane, "Enter"]);
     }
   };
   const launched = changed(env.PI_TUI_WORKER_STATE_ROOT, async () => {
@@ -833,7 +833,7 @@ export default async (pi) => {
       }
     }
   });
-  sendRoot("PARITY_ROOT");
+  sendPane(rootPane, "PARITY_ROOT");
   worker = await launched;
   const load = (file) => import(pathToFileURL(join(root, "producer", file)));
   const { TuiWorkerTmux } = await load("subagent/tui-worker-tmux.js");
@@ -888,8 +888,9 @@ export default async (pi) => {
   const ids = [rootRuntime.presentation, workerRuntime.presentation, launch].map(
     presentationTerminalId,
   );
-  const terminals = await waitTerminals((rows) =>
-    ids.every((id) => rows.some((row) => row.id === id)),
+  const chatOnly = (rows) => ids.slice(0, 2).every((id) => !rows.some((row) => row.id === id));
+  const terminals = await waitTerminals(
+    (rows) => rows.some((row) => row.id === ids[2]) && chatOnly(rows),
   );
   const { HerdrTopologyBackend, TmuxTopologyBackend } = await load("terminal/topology.js");
   nativeBackend =
@@ -917,11 +918,10 @@ export default async (pi) => {
   assert.equal(workerWorkspace.background, true);
   assert.equal(jobWorkspace.background, true);
   console.log(`PASS ${backend} worker and job viewer workspaces remain background`);
-  for (const [agent, id, title] of [
-    [rootAgent, ids[0], "Parity root"],
-    [workerAgent, ids[1], "Parity worker"],
+  for (const [agent, title] of [
+    [rootAgent, "Parity root"],
+    [workerAgent, "Parity worker"],
   ]) {
-    assert.equal(terminals.find((row) => row.id === id).workspaceId, agent.workspaceId);
     assert.equal(
       (await imported()).filter(
         (row) => row.persistence?.nativeHandle === agent.persistence.nativeHandle,
@@ -980,7 +980,7 @@ export default async (pi) => {
       await writeFile(join(root, `${terminalId}-attach.txt`), output);
     }
   }
-  async function chatInput(agent, id, input, acknowledgement) {
+  async function chatInput(agent, pane, input, acknowledgement) {
     let completed,
       sawAck = false;
     const chatDone = new Promise((resolve) => {
@@ -997,8 +997,8 @@ export default async (pi) => {
     });
     try {
       await chat.ready;
-      await attach(id, `${input}\r`, acknowledgement);
-      await within(chatDone, `Chat ${agent.id} did not finish its terminal-input turn`);
+      sendPane(pane, input);
+      await within(chatDone, `Chat ${agent.id} did not finish its native-input turn`);
       const timeline = await client.fetchAgentTimeline(agent.id);
       assert(JSON.stringify(timeline).includes(input));
       assert(JSON.stringify(timeline).includes(acknowledgement));
@@ -1006,11 +1006,11 @@ export default async (pi) => {
       await chat.release();
     }
   }
-  for (const [agent, id] of [
-    [rootAgent, ids[0]],
-    [workerAgent, ids[1]],
+  for (const [agent, pane] of [
+    [rootAgent, nativeIds[0]],
+    [workerAgent, nativeIds[1]],
   ])
-    await chatInput(agent, id, "PRIVATE_ATTACH_INPUT", "ACK_PRIVATE_ATTACH_INPUT");
+    await chatInput(agent, pane, "PRIVATE_ATTACH_INPUT", "ACK_PRIVATE_ATTACH_INPUT");
   // Background jobs retain their normal read-only output follower on both backends.
   await attach(ids[2], "", "child-job-marker");
   assert.equal(await workerRunning(worker), true);
@@ -1036,7 +1036,7 @@ export default async (pi) => {
     workerTitleChanged,
     workerWorkspaceChanged,
     workerAliasChanged,
-    chatInput(workerAgent, ids[1], renameWorkerInput, "ACK_PRIVATE_RENAME_WORKER"),
+    chatInput(workerAgent, nativeIds[1], renameWorkerInput, "ACK_PRIVATE_RENAME_WORKER"),
   ]);
   assert.equal(renamedAgent.id, workerAgent.id);
   assert.equal(renamedWorkspace.id, workerAgent.workspaceId);
@@ -1066,37 +1066,38 @@ export default async (pi) => {
   );
   assert.equal(await nativeName(), "Parity renamed");
   // Ordinary running jobs must veto archive without cancellation or loss of the worker.
-  const refusedClose = await client.killTerminal(ids[1]);
+  await assert.rejects(client.archiveAgent(workerAgent.id), (error) => {
+    assert.match(error.message, /active\/starting or adopted background jobs/i);
+    assert(error.message.includes(job));
+    return true;
+  });
   const workerAliveAfterRefusal = await workerRunning(worker);
   const jobAfterRefusal = (await listPublicJobs()).items.find((item) => item.jobId === job);
   await writeFile(
     join(root, "worker-close-running-job.json"),
-    JSON.stringify({ response: refusedClose, workerAliveAfterRefusal, jobAfterRefusal }, null, 2),
+    JSON.stringify({ workerAliveAfterRefusal, jobAfterRefusal }, null, 2),
   );
-  assert.equal(refusedClose.success, false);
-  assert.match(refusedClose.error, /active\/starting or adopted background jobs/i);
-  assert(refusedClose.error.includes(job));
   assert.equal(workerAliveAfterRefusal, true);
   assert.equal(jobAfterRefusal.status, "running");
-  await waitTerminals((rows) => ids.every((id) => rows.some((row) => row.id === id)));
+  await waitTerminals((rows) => rows.some((row) => row.id === ids[2]) && chatOnly(rows));
   // Public Pi tool calls perform the explicit cancel/reap. Each chatInput waits for
   // the real turn_completed event and saved ACK before the next operation.
-  await chatInput(workerAgent, ids[1], `PRIVATE_JOB_CANCEL ${job}`, "ACK_PRIVATE_JOB_CANCEL");
+  await chatInput(workerAgent, nativeIds[1], `PRIVATE_JOB_CANCEL ${job}`, "ACK_PRIVATE_JOB_CANCEL");
   const cancelledJob = (await listPublicJobs()).items.find((item) => item.jobId === job);
   assert.equal(cancelledJob.status, "cancelled");
-  await chatInput(workerAgent, ids[1], `PRIVATE_JOB_REAP ${job}`, "ACK_PRIVATE_JOB_REAP");
+  await chatInput(workerAgent, nativeIds[1], `PRIVATE_JOB_REAP ${job}`, "ACK_PRIVATE_JOB_REAP");
   assert.equal(
     (await listPublicJobs()).items.some((item) => item.jobId === job),
     false,
   );
   jobReaped = true;
   assert.equal(await workerRunning(worker), true);
-  const closedWorker = await client.killTerminal(ids[1]);
+  const closedWorker = await client.archiveAgent(workerAgent.id);
   await writeFile(
     join(root, "worker-close-after-job-reap.json"),
     JSON.stringify(closedWorker, null, 2),
   );
-  assert.equal(closedWorker.success, true);
+  assert.equal(typeof closedWorker.archivedAt, "string");
   assert.equal(await workerRunning(worker), false);
   const archivedWorker = (await client.fetchAgent(workerAgent.id)).agent;
   assert.equal(archivedWorker.status, "closed");
@@ -1117,6 +1118,10 @@ export default async (pi) => {
   );
   worker = undefined;
   await client.archiveAgent(rootAgent.id);
+  assert.equal(existsSync(`/proc/${rootRuntime.pid}`), false);
+  const archivedRoot = (await client.fetchAgent(rootAgent.id)).agent;
+  assert.equal(archivedRoot.status, "closed");
+  assert.equal(typeof archivedRoot.archivedAt, "string");
   await waitTerminals((rows) => ids.every((id) => !rows.some((row) => row.id === id)));
   let nativeAfter;
   try {
@@ -1149,7 +1154,7 @@ export default async (pi) => {
   await client.close();
   client = undefined;
   console.log(
-    `PASS ${backend} terminal-tab close and root archive save both chats and remove all three terminals`,
+    `PASS ${backend} Pi panes have only chats; archive saves both chats, ends Pi and closes both panes`,
   );
   const result = {
     backend,
