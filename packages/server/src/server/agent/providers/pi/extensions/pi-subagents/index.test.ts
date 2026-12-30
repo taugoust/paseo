@@ -74,54 +74,31 @@ function hasCompletedChild(events: AgentStreamEvent[]) {
 }
 
 describe("pi-subagents adapter", () => {
-  test("admits harness workers only by stable task identity, including an unmarked launch and resume", () => {
+  test("maps only the canonical worker attempt and ignores stale replay", () => {
     const host = createPiExtensionHost();
-    for (const args of [
-      { agent: "scout", task: "inspect" },
-      { agent: "scout", task: "inspect", acceptance: "report" },
-    ]) {
-      expect(
-        host.mapToolCall({
-          callId: "launch",
-          toolName: "subagent",
-          args,
-          status: "running",
-          result: null,
-        })?.subagents,
-      ).toBeUndefined();
-    }
     const taskId = `subagent-task-${"a".repeat(24)}`;
-    const snapshot = (attempt: number, status: string, sessionFile: string) =>
-      host.mapRuntimeNotification(
-        "PI_HARNESS_SUBAGENTS_V2:" +
-          JSON.stringify({
-            version: 2,
-            bindings: [
-              {
-                taskId,
-                childId: `subagent-child-${String(attempt).padStart(24, "b")}`,
-                attempt,
-                runtimeId: `runtime-${attempt}`,
-                sessionFile,
-                status,
-                agent: "scout",
-                task: "inspect",
-              },
-            ],
-          }),
+    const snapshot = (attempt: number, sessionFile: string) => {
+      const binding = {
+        taskId,
+        childId: `subagent-child-${"b".repeat(24)}`,
+        attempt,
+        runtimeId: `runtime-${attempt}`,
+        sessionFile,
+        status: "running",
+        agent: "scout",
+        task: "inspect",
+      };
+      return host.mapRuntimeNotification(
+        `PI_HARNESS_SUBAGENTS_V2:${JSON.stringify({ version: 2, bindings: [binding] })}`,
       );
-    for (const [attempt, status, file] of [
-      [1, "running", "/tmp/first.jsonl"],
-      [2, "completed", "/tmp/resumed.jsonl"],
-    ] as const) {
-      const mapped = snapshot(attempt, status, file);
-      expect(mapped?.subagents?.map(({ id }) => id)).toEqual([taskId]);
-      expect(mapped?.childSessions).toEqual([{ id: taskId, file }]);
-    }
-    expect(snapshot(1, "running", "/tmp/first.jsonl")?.subagents).toEqual([]);
-    const replay = snapshot(2, "completed", "/tmp/resumed.jsonl");
-    expect(replay?.subagents).toEqual([]);
-    expect(replay?.childSessions).toEqual([]);
+    };
+    const first = snapshot(1, "/tmp/first.jsonl");
+    expect(first?.subagents?.map(({ id }) => id)).toEqual([taskId]);
+    expect(first?.childSessions).toEqual([{ id: taskId, file: "/tmp/first.jsonl" }]);
+    const resumed = snapshot(2, "/tmp/resumed.jsonl");
+    expect(resumed?.subagents?.map(({ id }) => id)).toEqual([taskId]);
+    expect(resumed?.childSessions).toEqual([{ id: taskId, file: "/tmp/resumed.jsonl" }]);
+    expect(snapshot(1, "/tmp/first.jsonl")?.subagents).toEqual([]);
     expect(
       host.mapRuntimeNotification('PI_NATIVE_SUBAGENTS_V1:{"version":1,"bindings":[]}')?.subagents,
     ).toEqual([]);

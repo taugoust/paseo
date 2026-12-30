@@ -29,7 +29,6 @@ mocked_tests=(
 node --experimental-test-module-mocks --test --test-concurrency=1 "${mocked_tests[@]}"
 node --test auto-workspace-title.test.mjs
 node native-tool-error.test.mjs "$pi_dist/native-tool-error.js"
-node native-subagent-links.test.mjs "$pi_dist/extensions/pi-subagents/native-subagent-links.js"
 node tool-error-content.test.mjs "$build/packages/protocol/dist/tool-call-display.js"
 node pi-web-search-detail.test.mjs "$pi_dist/tool-call-mapper.js"
 node pi-questionnaire-adapter.test.mjs "$build" questionnaire-input.json

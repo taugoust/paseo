@@ -189,11 +189,11 @@ export class PiExtensionHost {
   ): Promise<AgentStreamEvent[]> {
     for (const { id, file } of mapping.childSessions ?? []) {
       const current = this.followers.get(id);
-      if (current?.file === file) continue;
+      if (file === current?.file) continue;
       this.followers.set(id, {
         file,
         reader: new PiChildSessionFollower(id, file),
-        pending: current?.pending ?? Promise.resolve(),
+        pending: Promise.resolve(current?.pending),
       });
     }
     const finished = (mapping.subagents ?? []).flatMap((event) =>
