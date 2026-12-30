@@ -1232,36 +1232,6 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
-  function expectCoreServerFeatures(
-    serverInfo: NonNullable<Awaited<ReturnType<typeof attachRelayAndHello>>>,
-  ) {
-    expect(serverInfo.features?.stableProjectIdentity).toBe(true);
-    expect(serverInfo.features?.canonicalSubmittedPrompts).toBe(true);
-    expect(serverInfo.features?.providersSnapshotCwd).toBe(true);
-    expect(serverInfo.features?.daemonToolsConfig).toBe(true);
-    expect(serverInfo.features?.hopliteProvider).toBe(false);
-    expect(serverInfo.features?.fxProvider).toBe(false);
-    expect(serverInfo.features?.pluginLogs).toBe(true);
-    expect(serverInfo.features?.pushNotificationPreferences).toBe(true);
-    expect(serverInfo.features?.pushNotificationHidePreviews).toBe(true);
-    expect(serverInfo.features?.workspaceMarkUnread).toBe(true);
-  }
-
-  function expectTerminalServerFeatures(
-    serverInfo: NonNullable<Awaited<ReturnType<typeof attachRelayAndHello>>>,
-  ) {
-    expect(serverInfo.features?.terminalTopology).toBe(false);
-    expect(serverInfo.features?.["terminal-input-mode-replay"]).toBe(true);
-    expect(serverInfo.features?.["terminal-size-ownership"]).toBe(true);
-    expect(serverInfo.features?.["terminal-palette-ownership"]).toBe(true);
-    expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
-    expect(serverInfo.features?.agentMessageQueue).toBe(true);
-    expect(serverInfo.features?.providerInstances).toBe(true);
-    expect(serverInfo.features?.providerOrder).toBe(true);
-    expect(serverInfo.features?.terminalCreateWithId).toBe(true);
-    expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
-  }
-
   test("advertises current features in initial server_info", async () => {
     const server = createServer();
     const socket = new MockSocket();
@@ -1272,8 +1242,30 @@ describe("relay external socket reconnect behavior", () => {
       clientId: "cid-stable-project-identity",
     });
 
-    expectCoreServerFeatures(serverInfo);
-    expectTerminalServerFeatures(serverInfo);
+    expect(serverInfo.features).toEqual(
+      expect.objectContaining({
+        stableProjectIdentity: true,
+        canonicalSubmittedPrompts: true,
+        providersSnapshotCwd: true,
+        daemonToolsConfig: true,
+        hopliteProvider: false,
+        fxProvider: false,
+        pluginLogs: true,
+        pushNotificationPreferences: true,
+        pushNotificationHidePreviews: true,
+        workspaceMarkUnread: true,
+        terminalTopology: false,
+        "terminal-input-mode-replay": true,
+        "terminal-size-ownership": true,
+        "terminal-palette-ownership": true,
+        "terminal-grapheme-widths": true,
+        agentMessageQueue: true,
+        providerInstances: true,
+        providerOrder: true,
+        terminalCreateWithId: true,
+      }),
+    );
+    expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
     expect(serverInfo.permissions).toEqual(DAEMON_PERMISSIONS);
     await server.close();
   });
