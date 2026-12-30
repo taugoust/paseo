@@ -516,7 +516,7 @@ try {
       )
       .replace(
         JSON.stringify("Deterministic completed task."),
-        `source.includes(${JSON.stringify(renameWorkerInput)}) ? "ACK_PRIVATE_RENAME_WORKER" : source.includes("PRIVATE_ATTACH_INPUT") ? "ACK_PRIVATE_ATTACH_INPUT" : "Deterministic completed task."`,
+        `source.includes("PRIVATE_REOPEN_INPUT") ? "ACK_PRIVATE_REOPEN_INPUT" : source.includes(${JSON.stringify(renameWorkerInput)}) ? "ACK_PRIVATE_RENAME_WORKER" : source.includes("PRIVATE_ATTACH_INPUT") ? "ACK_PRIVATE_ATTACH_INPUT" : "Deterministic completed task."`,
       )
       .replace(
         'source.includes("RUN_LOCAL_JOB") &&',
@@ -865,7 +865,6 @@ export default async (pi) => {
     ),
   );
   job = await changed(stateRoot, async () => (await store.listIds())[0]);
-  const { presentationTerminalId } = await load("terminal/presentation.js");
   const runtimeDirectory = join(env.HOME, ".pi/paseo-bridge/runtimes");
   const runtimeFor = async (session) => {
     for (const name of await readdir(runtimeDirectory)) {
@@ -885,13 +884,10 @@ export default async (pi) => {
     [rootRuntime.presentation.backend, workerRuntime.presentation.backend, launch.backend],
     backend === "herdr" ? ["herdr", "hc", "hc"] : ["tmux", "tmux", "tmux"],
   );
-  const ids = [rootRuntime.presentation, workerRuntime.presentation, launch].map(
-    presentationTerminalId,
-  );
-  const terminals = await waitTerminals((rows) =>
-    ids.every((id) => rows.some((row) => row.id === id)),
-  );
-  const { HerdrTopologyBackend, TmuxTopologyBackend } = await load("terminal/topology.js");
+  const { HerdrTopologyBackend, TmuxTopologyBackend, findTopologyPane, topologyPaneId } =
+    await import(
+      pathToFileURL(join(installed, "node_modules/@taugoust/pi-terminal/dist/topology.js"))
+    );
   nativeBackend =
     backend === "herdr"
       ? new HerdrTopologyBackend({ hcExecutable: nativeRoutes.hc })
@@ -899,8 +895,15 @@ export default async (pi) => {
   const nativeSocket = backend === "herdr" ? env.HERDR_SOCKET_PATH : socket;
   const nativeBefore = await nativeBackend.snapshot(nativeSocket);
   await writeFile(join(root, "native-before.json"), JSON.stringify(nativeBefore, null, 2));
-  const nativeIds = [rootRuntime.presentation, workerRuntime.presentation, launch].map((ref) =>
-    ref.backend === "hc" ? ref.herdr.paneId : ref.paneId,
+  const nativePanes = [rootRuntime.presentation, workerRuntime.presentation, launch].map((ref) => {
+    const pane = findTopologyPane(nativeBefore, ref);
+    assert(pane, `Recorded source ${JSON.stringify(ref)} has no native presentation`);
+    return pane;
+  });
+  const nativeIds = nativePanes.map((pane) => pane.id);
+  const ids = nativePanes.map((pane) => topologyPaneId(nativeBefore, pane));
+  const terminals = await waitTerminals((rows) =>
+    ids.every((id) => rows.some((row) => row.id === id)),
   );
   assert.deepEqual(
     nativeBefore.panes
@@ -948,8 +951,19 @@ export default async (pi) => {
       sessionId: workerRuntime.sessionId,
       limit: 10,
     });
-  const listing = await listPublicJobs();
-  assert.equal(listing.items.find((item) => item.jobId === job).terminalId, ids[2]);
+  const phaseFailures = [];
+  async function publicPhase(name, perform) {
+    checkBoundary();
+    try {
+      await perform();
+      console.log(`PASS ${backend} ${name}`);
+    } catch (error) {
+      phaseFailures.push(error);
+      console.error(`FAIL ${backend} ${name}: ${error.stack ?? error}`);
+      await writeFile(join(root, `${name}-failure.txt`), error.stack ?? String(error));
+    }
+    checkBoundary();
+  }
   async function attach(terminalId, input, expected) {
     let output = "",
       replayDone,
@@ -1011,8 +1025,15 @@ export default async (pi) => {
     [workerAgent, ids[1]],
   ])
     await chatInput(agent, id, "PRIVATE_ATTACH_INPUT", "ACK_PRIVATE_ATTACH_INPUT");
-  // Background jobs retain their normal read-only output follower on both backends.
-  await attach(ids[2], "", "child-job-marker");
+  // Open the exact public job entry, not a separately discovered terminal or rewritten ID.
+  await publicPhase("jobs-list-open", async () => {
+    const listing = await listPublicJobs();
+    const entries = listing.items.filter((item) => item.jobId === job);
+    await writeFile(join(root, "jobs-list.json"), JSON.stringify(listing, null, 2));
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].terminalId, ids[2]);
+    await attach(entries[0].terminalId, "", "child-job-marker");
+  });
   assert.equal(await workerRunning(worker), true);
   assert.equal((await jobs.get(job)).status, "running");
   const rootNative = nativeBefore.panes.find((pane) => pane.id === rootPane);
@@ -1065,6 +1086,167 @@ export default async (pi) => {
     "Parity renamed",
   );
   assert.equal(await nativeName(), "Parity renamed");
+  // Native viewers are disposable; their underlying source and ownership are not.
+  const { workerLockPath } = await load("subagent/worker-scope.js");
+  const { HcTerminal } = await load("terminal/hc.js");
+  const hc =
+    backend === "herdr" ? await HcTerminal.discover({ socketPath: env.HC_SOCKET }) : undefined;
+  async function sourceIdentity() {
+    checkBoundary();
+    const current = await runtimeFor(worker.sessionFile);
+    const manifest = JSON.parse(
+      await readFile(join(worker.sessionFile, "../manifest.json"), "utf8"),
+    );
+    assert.equal(await workerRunning(worker), true);
+    const unit = workerUnit(worker);
+    const active = run("systemctl", [
+      "--user",
+      "show",
+      unit,
+      "-p",
+      "ActiveState",
+      "--value",
+    ]).trim();
+    assert.equal(active, "active");
+    const stat = await readFile(`/proc/${current.pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    assert(!["Z", "X", "x"].includes(fields[0]));
+    const source = hc
+      ? await hc.get(worker.placement.paneId)
+      : (await nativeBackend.snapshot(nativeSocket)).panes.find((pane) => pane.id === nativeIds[1]);
+    assert(source, "Original worker source disappeared");
+    if (hc) assert.equal(source.state, "live");
+    return {
+      runtime: Object.fromEntries(
+        [
+          "pid",
+          "processStartToken",
+          "sessionId",
+          "sessionFile",
+          "agentId",
+          "taskId",
+          "attempt",
+          "workerEpoch",
+          "runtimeId",
+          "childId",
+          "parentSessionId",
+        ].map((key) => [key, current[key]]),
+      ),
+      manifest,
+      processStart: fields[19],
+      unit,
+      active,
+      flock: workerLockPath(worker),
+      flockHeld: true,
+      source,
+      workerDirectories: (await readdir(join(env.PI_TUI_WORKER_STATE_ROOT, "workers"))).sort(),
+    };
+  }
+  const beforeViewerClose = await sourceIdentity();
+  assert.equal(beforeViewerClose.runtime.pid, workerRuntime.pid);
+  assert.equal(beforeViewerClose.runtime.sessionId, workerRuntime.sessionId);
+  assert.equal(beforeViewerClose.runtime.workerEpoch, worker.workerEpoch);
+  const viewerBefore = (await nativeBackend.snapshot(nativeSocket)).panes.find(
+    (pane) => pane.id === nativeIds[1],
+  );
+  assert(viewerBefore);
+  let viewerEvidence;
+  if (backend === "herdr") {
+    assert.equal(viewerBefore.hosted.socketPath, worker.placement.socketPath);
+    assert.equal(viewerBefore.hosted.terminal.address, worker.placement.paneId);
+    assert.equal(
+      viewerBefore.hosted.terminal.labels["pi.worker.nonce"],
+      worker.placement.ownershipNonce,
+    );
+    assert.deepEqual(viewerBefore.argv, [nativeRoutes.hc, "attach", worker.placement.paneId]);
+    checkBoundary();
+    assert.equal(await nativeBackend.closePane(nativeSocket, viewerBefore.id), true);
+    const after = await nativeBackend.snapshot(nativeSocket);
+    assert.equal(
+      after.panes.some((pane) => pane.id === viewerBefore.id),
+      false,
+    );
+    assert(after.panes.some((pane) => pane.id === rootPane));
+    viewerEvidence = { closed: viewerBefore, after };
+  } else {
+    // The tmux pane is the workload. Close only our independent native attach client.
+    const clients = () =>
+      run("tmux", ["-S", socket, "list-clients", "-F", "#{client_pid}\t#{client_name}"])
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => line.split("\t"));
+    const previousClients = new Set(clients().map(([pid]) => pid));
+    const attachment = nativeBackend.attach(nativeSocket, viewerBefore, { proxy: tmuxProxy });
+    const nativeViewer = spawnIsolated(
+      "script",
+      [
+        "--quiet",
+        "--return",
+        "--command",
+        `stty rows 31 cols 97; exec ${[attachment.command, ...attachment.args].map(quote).join(" ")}`,
+        "/dev/null",
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    processes.push(nativeViewer);
+    const viewerExit = new Promise((resolve) => nativeViewer.once("exit", resolve));
+    let viewerOutput = "";
+    await within(
+      new Promise((resolve, reject) => {
+        const inspect = (chunk) => {
+          viewerOutput += chunk;
+          if (viewerOutput.includes("ACK_PRIVATE_RENAME_WORKER")) resolve();
+        };
+        nativeViewer.stdout.on("data", inspect);
+        nativeViewer.stderr.on("data", inspect);
+        nativeViewer.once("error", reject);
+        nativeViewer.once("exit", (code) =>
+          reject(new Error(`Native viewer exited ${code}: ${viewerOutput}`)),
+        );
+      }),
+      "Independent tmux viewer did not render the worker",
+    );
+    const attached = clients().filter(([pid]) => !previousClients.has(pid));
+    assert.equal(attached.length, 1);
+    const [pid, clientName] = attached[0];
+    assert((await readFile(`/proc/${pid}/cmdline`, "utf8")).includes(socket));
+    let ancestor = Number(pid);
+    while (ancestor > 1 && ancestor !== nativeViewer.pid) {
+      const status = await readFile(`/proc/${ancestor}/status`, "utf8");
+      ancestor = Number(/^PPid:\s+(\d+)$/m.exec(status)[1]);
+    }
+    assert.equal(
+      ancestor,
+      nativeViewer.pid,
+      "Refuse to detach a client not spawned by this fixture",
+    );
+    run("tmux", ["-S", socket, "detach-client", "-t", clientName]);
+    assert.equal(await within(viewerExit, "Owned tmux viewer did not detach"), 0);
+    assert.equal(
+      clients().some(([candidate]) => candidate === pid),
+      false,
+    );
+    viewerEvidence = { attachment, pid, clientName, output: viewerOutput };
+  }
+  const afterViewerClose = await sourceIdentity();
+  assert.deepEqual(afterViewerClose, beforeViewerClose);
+  await writeFile(
+    join(root, "native-viewer-close.json"),
+    JSON.stringify({ beforeViewerClose, viewerEvidence, afterViewerClose }, null, 2),
+  );
+  console.log(`PASS ${backend} external owned viewer close preserves live original worker`);
+  await publicPhase("worker-public-reopen", async () => {
+    await chatInput(workerAgent, ids[1], "PRIVATE_REOPEN_INPUT", "ACK_PRIVATE_REOPEN_INPUT");
+  });
+  const afterPublicReopen = await sourceIdentity();
+  assert.deepEqual(afterPublicReopen, beforeViewerClose);
+  await writeFile(
+    join(root, "worker-reopen.json"),
+    JSON.stringify({ beforeViewerClose, afterPublicReopen }, null, 2),
+  );
+  if (phaseFailures.length)
+    throw new AggregateError(phaseFailures, "New public parity phases failed");
   // Ordinary running jobs must veto archive without cancellation or loss of the worker.
   const refusedClose = await client.killTerminal(ids[1]);
   const workerAliveAfterRefusal = await workerRunning(worker);
@@ -1137,6 +1319,10 @@ export default async (pi) => {
   assert.match(
     await readFile(workerAgent.persistence.nativeHandle, "utf8"),
     /ACK_PRIVATE_RENAME_WORKER/,
+  );
+  assert.match(
+    await readFile(workerAgent.persistence.nativeHandle, "utf8"),
+    /ACK_PRIVATE_REOPEN_INPUT/,
   );
   assert.match(
     await readFile(workerAgent.persistence.nativeHandle, "utf8"),
