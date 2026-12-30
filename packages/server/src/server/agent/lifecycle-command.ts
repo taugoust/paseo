@@ -5,9 +5,12 @@ import {
   AgentRunCancellationError,
   type AgentRunCancellationResult,
   type ManagedAgent,
+  type AgentConfigPatch,
+  type ApplyAgentConfigOptions,
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProvider, AgentProviderNotice } from "./agent-sdk-types.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
 
@@ -18,9 +21,9 @@ export interface LifecycleAgentManager {
   awaitArchiveBefore(agentId: string): Promise<void>;
   archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string; admitted?: ReadonlySet<string> },
+    options?: { actorAgentId?: string; caller?: DaemonCaller; admitted?: ReadonlySet<string> },
   ): Promise<{ archivedAt: string }>;
-  closeAgent(agentId: string): Promise<void>;
+  closeAgent(agentId: string, options?: { caller?: DaemonCaller }): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
     record: StoredAgentRecord;
@@ -28,10 +31,10 @@ export interface LifecycleAgentManager {
     previousParentAgentId: string | null;
   }>;
   notifyAgentState(agentId: string): void;
-  setAgentMode(
+  applyAgentConfig(
     agentId: string,
-    modeId: string,
-    options?: { expectedProvider?: AgentProvider },
+    patch: AgentConfigPatch,
+    options?: ApplyAgentConfigOptions,
   ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
@@ -171,7 +174,7 @@ async function archivePlannedAgent(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
   plan: ArchivePlan,
-  options?: { actorAgentId?: string },
+  options?: { actorAgentId?: string; caller?: DaemonCaller },
 ): Promise<ArchiveAgentResult> {
   if (plan.tmuxClosed) {
     // Topology retires only the confirmed missing owner; other pane children remain untouched.
@@ -191,7 +194,7 @@ async function archivePlannedAgent(
 export async function archiveAgentCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
-  options?: { actorAgentId?: string },
+  options?: { actorAgentId?: string; caller?: DaemonCaller },
 ): Promise<ArchiveAgentResult> {
   await dependencies.agentManager.awaitArchiveBefore(agentId);
   const plan = await prepareArchive(dependencies, agentId);
@@ -201,9 +204,10 @@ export async function archiveAgentCommand(
 export async function closeAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
   agentId: string,
+  options?: { caller?: DaemonCaller },
 ): Promise<void> {
   if (await getTmuxTopology()?.closeAgent(agentId)) return;
-  await dependencies.agentManager.closeAgent(agentId);
+  await dependencies.agentManager.closeAgent(agentId, options);
 }
 
 export interface UpdateAgentResult {
@@ -266,9 +270,9 @@ export async function setAgentModeCommand(
     expectedProvider?: AgentProvider;
   },
 ): Promise<{ modeId: string; notice: AgentProviderNotice | null }> {
-  const notice = await dependencies.agentManager.setAgentMode(
+  const notice = await dependencies.agentManager.applyAgentConfig(
     input.agentId,
-    input.modeId,
+    { modeId: input.modeId },
     input.expectedProvider ? { expectedProvider: input.expectedProvider } : undefined,
   );
   return { modeId: input.modeId, notice };

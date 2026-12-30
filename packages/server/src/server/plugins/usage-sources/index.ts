@@ -1195,7 +1195,8 @@ export class UsageSourceRegistry {
       mergeReports({
         into: this.known,
         reports: [...reports].filter(
-          ([, report]) => !report.sessionOnly && this.sources.get(report.source.id) === report.source,
+          ([, report]) =>
+            !report.sessionOnly && this.sources.get(report.source.id) === report.source,
         ),
       });
     }

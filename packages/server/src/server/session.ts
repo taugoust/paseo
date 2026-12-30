@@ -5731,7 +5731,7 @@ export class Session {
           error: null,
         },
       });
-      if (titleChanged) await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
+      if (titleChanged) await this.emitWorkspaceUpdateForWorkspaceId(workspaceId);
     } catch (error) {
       this.sessionLogger.error(
         { err: error, workspaceId, requestId },
@@ -6909,7 +6909,6 @@ export class Session {
       await cancelAgentRunCommand(
         {
           agentManager: this.agentManager,
-          agentStorage: this.agentStorage,
           logger: this.sessionLogger,
         },
         agentId,
@@ -10943,76 +10942,33 @@ export class Session {
   ): Promise<void> {
     try {
       const agentPayload = await this.loadAgentHistoryPayload(msg.agentId);
-      const head = msg.boundaryCursor
-        ? await this.agentManager.describeTimeline(msg.agentId)
-        : null;
+      const timeline = await this.agentManager.fetchTimeline(msg.agentId, {
+        direction: "tail",
+        limit: 0,
+      });
       const forkContextInput = {
-        walkBack: (options: Parameters<AgentManager["walkTimelineBack"]>[1]) =>
-          this.agentManager.walkTimelineBack(msg.agentId, options),
-        cursorBoundary:
-          msg.boundaryCursor && head
-            ? {
-                timelineEpoch: this.wireEpoch(head.epoch, head.retirementCount),
-                head,
-                cursor: msg.boundaryCursor,
-              }
-            : null,
+        rows: timeline.rows,
+        cursorBoundary: msg.boundaryCursor
+          ? {
+              timelineEpoch: this.wireEpoch(timeline.epoch, timeline.retirementCount),
+              cursor: msg.boundaryCursor,
+            }
+          : null,
         boundaryMessageId: msg.boundaryMessageId,
         agentTitle: agentPayload.title,
         cwd: agentPayload.cwd,
         sourceAgentId: msg.agentId,
         sourcePiSessionId: null as string | null,
       };
-      // Pi forks need the live session to pin the exact source entry.
-      const piSource =
-        agentPayload.provider === "pi"
-          ? await ensureAgentLoaded(msg.agentId, {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              logger: this.sessionLogger,
-            })
-          : null;
-      if (piSource) {
-        forkContextInput.sourcePiSessionId =
-          piSource.persistence?.sessionId ?? piSource.session?.id ?? null;
-      }
       const forkContext = await buildAgentForkContextAttachment(forkContextInput);
-      let sourcePiEntryId: string | null = null;
-      if (piSource) {
-        if (!forkContextInput.sourcePiSessionId) {
-          throw new Error(
-            "Pi fork source session identity is unavailable. Update Paseo and retry.",
-          );
-        }
-        if (!piSource.session?.resolveForkContextEntryId) {
-          throw new Error("Pi fork source entry capture is unavailable. Update Paseo and retry.");
-        }
-        try {
-          sourcePiEntryId = await piSource.session.resolveForkContextEntryId(
-            forkContext.sourceEntryReference,
-          );
-        } catch (error) {
-          this.sessionLogger.debug(
-            { err: error, agentId: msg.agentId },
-            "Pi fork source entry identity is unavailable",
-          );
-          const detail = error instanceof Error ? error.message : String(error);
-          throw new Error(`Unable to capture the Pi fork source entry.\n${detail}`, {
-            cause: error,
-          });
-        }
-        if (!sourcePiEntryId) {
-          const selectedBoundary = forkContext.sourceEntryReference !== null;
-          throw new Error(
-            selectedBoundary
-              ? "Selected Pi session entry is unavailable. Update Paseo and retry."
-              : "Current Pi session checkpoint is unavailable. Update Paseo and retry.",
-          );
-        }
-      }
+      const piContext = await this.resolvePiForkContext(
+        msg.agentId,
+        agentPayload.provider,
+        forkContext.sourceEntryReference,
+      );
       const attachment = await buildAgentForkContextAttachment({
         ...forkContextInput,
-        sourcePiEntryId,
+        ...piContext,
       });
 
       this.emit({
@@ -11045,6 +11001,45 @@ export class Session {
         },
       });
     }
+  }
+
+  private async resolvePiForkContext(
+    agentId: string,
+    provider: string,
+    sourceEntryReference: { messageId?: string; callId?: string } | null,
+  ): Promise<{ sourcePiSessionId: string | null; sourcePiEntryId: string | null }> {
+    if (provider !== "pi") return { sourcePiSessionId: null, sourcePiEntryId: null };
+    const source = await ensureAgentLoaded(agentId, {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      logger: this.sessionLogger,
+    });
+    const sourcePiSessionId = source.persistence?.sessionId ?? source.session?.id ?? null;
+    if (!sourcePiSessionId)
+      throw new Error("Pi fork source session identity is unavailable. Update Paseo and retry.");
+    if (!source.session?.resolveForkContextEntryId)
+      throw new Error("Pi fork source entry capture is unavailable. Update Paseo and retry.");
+
+    let sourcePiEntryId: string | null;
+    try {
+      sourcePiEntryId = await source.session.resolveForkContextEntryId(sourceEntryReference);
+    } catch (error) {
+      this.sessionLogger.debug(
+        { err: error, agentId },
+        "Pi fork source entry identity is unavailable",
+      );
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Unable to capture the Pi fork source entry.\n${detail}`, { cause: error });
+    }
+    if (!sourcePiEntryId) {
+      const selectedBoundary = sourceEntryReference !== null;
+      throw new Error(
+        selectedBoundary
+          ? "Selected Pi session entry is unavailable. Update Paseo and retry."
+          : "Current Pi session checkpoint is unavailable. Update Paseo and retry.",
+      );
+    }
+    return { sourcePiSessionId, sourcePiEntryId };
   }
 
   private async describeAgentForMessagePolicy(agentId: string) {

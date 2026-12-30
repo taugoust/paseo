@@ -35,8 +35,20 @@ export function piPresentationPurityError(source: string): string | null {
   const ts = nodeRequire("typescript") as typeof import("typescript");
   const file = ts.createSourceFile("pi-tool-presentation.ts", source, ts.ScriptTarget.Latest, true);
   const forbidden = new Set([
-    "process", "global", "globalThis", "require", "module", "exports", "Buffer", "fetch",
-    "WebSocket", "XMLHttpRequest", "Deno", "Bun", "eval", "Function",
+    "process",
+    "global",
+    "globalThis",
+    "require",
+    "module",
+    "exports",
+    "Buffer",
+    "fetch",
+    "WebSocket",
+    "XMLHttpRequest",
+    "Deno",
+    "Bun",
+    "eval",
+    "Function",
   ]);
   let error: string | null = null;
   function visit(node: import("typescript").Node): void {
@@ -52,6 +64,28 @@ export function piPresentationPurityError(source: string): string | null {
 }
 
 type PluginBuildTarget = "client" | "server";
+
+function isAllowedPureRuntimeImport(
+  pureContract: ReadonlySet<string> | undefined,
+  specifier: string,
+  typeOnly: boolean,
+): boolean {
+  return typeOnly || !pureContract || pureContract.has(specifier);
+}
+
+function isHostOwnedRuntimeImport(
+  specifier: string,
+  packageSpecifier: string,
+  typeOnly: boolean,
+): boolean {
+  return (
+    (typeOnly && specifier.startsWith("@getpaseo/protocol/")) ||
+    (PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) ||
+    /^(zod|react|react-native|@tanstack\/react-query)(\/|$)/.test(specifier) ||
+    isNodeSpecifier(specifier) ||
+    packageSpecifier === "@types/node"
+  );
+}
 
 type PluginModuleLocation = PluginBuildTarget | "shared" | "invalid";
 
@@ -184,23 +218,78 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         nodeRequire.resolve("@getpaseo/protocol/tool-call-display"),
       );
       const pureRuntimeContracts = new Map<string, ReadonlySet<string>>([
-        [presentation, new Set(["./tool-call-mapper.js", "./native-tool-error.js", "./extensions/pi-subagents/presentation.js"])],
-        [realpathSync.native(path.join(presentationRoot, "tool-call-mapper.js")), PI_PRESENTATION_RUNTIME_IMPORTS],
-        [realpathSync.native(path.join(presentationRoot, "native-tool-error.js")), new Set(["@getpaseo/protocol/tool-call-display"])],
-        [realpathSync.native(path.join(presentationRoot, "extensions/pi-subagents/presentation.js")), new Set(["zod", "../../tool-call-mapper.js"])],
-        [realpathSync.native(path.join(presentationRoot, "../tool-call-args.js")), new Set<string>()],
+        [
+          presentation,
+          new Set([
+            "./tool-call-mapper.js",
+            "./native-tool-error.js",
+            "./extensions/pi-subagents/presentation.js",
+          ]),
+        ],
+        [
+          realpathSync.native(path.join(presentationRoot, "tool-call-mapper.js")),
+          PI_PRESENTATION_RUNTIME_IMPORTS,
+        ],
+        [
+          realpathSync.native(path.join(presentationRoot, "native-tool-error.js")),
+          new Set(["@getpaseo/protocol/tool-call-display"]),
+        ],
+        [
+          realpathSync.native(
+            path.join(presentationRoot, "extensions/pi-subagents/presentation.js"),
+          ),
+          new Set(["zod", "../../tool-call-mapper.js"]),
+        ],
+        [
+          realpathSync.native(path.join(presentationRoot, "../tool-call-args.js")),
+          new Set<string>(),
+        ],
         [genericPresentation, new Set(["./subagent-task-summary.js"])],
-        [realpathSync.native(path.join(path.dirname(genericPresentation), "subagent-task-summary.js")), new Set<string>()],
-        [toolCallDisplay, new Set(["./paseo-tool-presentation/index.js", "./path-utils.js", "./generic-tool-presentation.js"])],
-        [paseoPresentation, new Set(["../tool-name-normalization.js", "./catalog.js", "./summary-text.js", "./agent-message.js", "./detail-sections.js"])],
-        [realpathSync.native(path.join(path.dirname(paseoPresentation), "agent-message.js")), new Set(["./summary-text.js"])],
-        [realpathSync.native(path.join(path.dirname(paseoPresentation), "detail-sections.js")), new Set(["../tool-name-normalization.js", "../generic-tool-presentation.js", "./catalog.js"])],
-        ...["catalog.js", "summary-text.js", "../tool-name-normalization.js", "../path-utils.js"].map(
-          (file): [string, ReadonlySet<string>] => [
-            realpathSync.native(path.join(path.dirname(paseoPresentation), file)),
-            new Set<string>(),
-          ],
-        ),
+        [
+          realpathSync.native(
+            path.join(path.dirname(genericPresentation), "subagent-task-summary.js"),
+          ),
+          new Set<string>(),
+        ],
+        [
+          toolCallDisplay,
+          new Set([
+            "./paseo-tool-presentation/index.js",
+            "./path-utils.js",
+            "./generic-tool-presentation.js",
+          ]),
+        ],
+        [
+          paseoPresentation,
+          new Set([
+            "../tool-name-normalization.js",
+            "./catalog.js",
+            "./summary-text.js",
+            "./agent-message.js",
+            "./detail-sections.js",
+          ]),
+        ],
+        [
+          realpathSync.native(path.join(path.dirname(paseoPresentation), "agent-message.js")),
+          new Set(["./summary-text.js"]),
+        ],
+        [
+          realpathSync.native(path.join(path.dirname(paseoPresentation), "detail-sections.js")),
+          new Set([
+            "../tool-name-normalization.js",
+            "../generic-tool-presentation.js",
+            "./catalog.js",
+          ]),
+        ],
+        ...[
+          "catalog.js",
+          "summary-text.js",
+          "../tool-name-normalization.js",
+          "../path-utils.js",
+        ].map((file): [string, ReadonlySet<string>] => [
+          realpathSync.native(path.join(path.dirname(paseoPresentation), file)),
+          new Set<string>(),
+        ]),
       ]);
       function resolvedBoundaryError(
         resolvedFile: string,
@@ -269,9 +358,11 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           if (purityError) return { errors: [{ text: purityError }] };
         }
         for (const { specifier, kind, typeOnly } of imports.read(file)) {
-          if (!typeOnly && pureContract && !pureContract.has(specifier)) {
+          if (!isAllowedPureRuntimeImport(pureContract, specifier, typeOnly)) {
             return {
-              errors: [{ text: `Unreviewed bundled presentation runtime dependency: ${specifier}` }],
+              errors: [
+                { text: `Unreviewed bundled presentation runtime dependency: ${specifier}` },
+              ],
             };
           }
           const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
@@ -280,18 +371,8 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
             runtimeSpecifierError(packageSpecifier, owner, file) ??
             lexicalBoundaryError(specifier, path.dirname(file), pluginDirectory, owner);
           if (error) return error;
-          // Protocol types are shared host contracts, also exposed by the SDK's peer
-          // dependency during development. Erased imports need no plugin-local install;
-          // runtime imports still go through normal dependency resolution below.
-          if (typeOnly && specifier.startsWith("@getpaseo/protocol/")) continue;
           // Host modules have separately enforced SDK boundaries and need no local installation.
-          if (
-            (PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) ||
-            /^(zod|react|react-native|@tanstack\/react-query)(\/|$)/.test(specifier) ||
-            isNodeSpecifier(specifier) ||
-            packageSpecifier === "@types/node"
-          )
-            continue;
+          if (isHostOwnedRuntimeImport(specifier, packageSpecifier, typeOnly)) continue;
           const dependencyFiles = await resolveImportFiles(file, specifier, kind, typeOnly);
           for (const dependencyFile of dependencyFiles) {
             const boundaryError = resolvedBoundaryError(dependencyFile, specifier, file, owner);
@@ -376,9 +457,11 @@ function runtimeSpecifierError(
 ): OnResolveResult | null {
   let kind: string | null = null;
   if (specifier === "@getpaseo/plugin/client/host") kind = "host-private";
-  else if (BUNDLED_SHARED_MODULES.some((module) => specifier.startsWith(`${module}/`)))
-    kind = specifier.startsWith("@getpaseo/plugin/") ? "Unknown SDK" : "Unknown bundled helper";
-  else if (
+  else if (BUNDLED_SHARED_MODULES.some((module) => specifier.startsWith(`${module}/`))) {
+    if (specifier.startsWith("@getpaseo/plugin/")) kind = "Unknown SDK";
+    else if (specifier.startsWith("@getpaseo/server/")) kind = "server-private";
+    else kind = "Unknown bundled helper";
+  } else if (
     /^@(?:getpaseo|paseo)\/plugin(?:\/|$)/.test(specifier) &&
     !(PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) &&
     !BUNDLED_SHARED_MODULES.includes(specifier as (typeof BUNDLED_SHARED_MODULES)[number])
@@ -495,10 +578,7 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   let prepared = hermesSafe;
   if (target === "client") {
     const { transformSync } = nodeRequire("@babel/core") as {
-      transformSync(
-        code: string,
-        options: Record<string, unknown>,
-      ): { code?: string } | null;
+      transformSync(code: string, options: Record<string, unknown>): { code?: string } | null;
     };
     const classes = nodeRequire("@babel/plugin-transform-classes");
     const transformed = transformSync(hermesSafe, {

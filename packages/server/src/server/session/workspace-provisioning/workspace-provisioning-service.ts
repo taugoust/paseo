@@ -177,6 +177,13 @@ export function createWorkspaceProvisioningService(deps: {
     return !workspace || !!workspace.archivedAt || !!deps.getArchivingAt?.(workspace.workspaceId);
   }
 
+  function requiresProjectedWorkspace(
+    topology: ReturnType<typeof getTmuxTopology>,
+    workspaceId: string | null | undefined,
+  ): boolean {
+    return Boolean(topology && (!workspaceId || !topology.hasWorkspace(workspaceId)));
+  }
+
   async function runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
     operation: (
@@ -201,10 +208,7 @@ export function createWorkspaceProvisioningService(deps: {
       }
     };
     const topology = getTmuxTopology();
-    if (
-      topology &&
-      (!input.requestedWorkspaceId || !topology.hasWorkspace(input.requestedWorkspaceId))
-    ) {
+    if (requiresProjectedWorkspace(topology, input.requestedWorkspaceId)) {
       throw new Error("Import requires an explicit projected terminal workspaceId");
     }
     if (input.requestedWorkspaceId) {

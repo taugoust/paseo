@@ -5,6 +5,17 @@ import { afterEach, expect, it } from "vitest";
 import { resolveInlinePathOpen } from "./path-open";
 
 const roots: string[] = [];
+
+async function listDirectory(root: string, requestedPath: string) {
+  const entries = await readdir(path.resolve(root, requestedPath), { withFileTypes: true });
+  return {
+    entries: entries.map((entry) => ({
+      name: entry.name,
+      kind: entry.isDirectory() ? ("directory" as const) : ("file" as const),
+    })),
+  };
+}
+
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -17,7 +28,7 @@ it("distinguishes dotted and extensionless folders from files using the filesyst
   await writeFile(path.join(workspaceRoot, "Makefile"), "all:\n");
   await writeFile(path.join(workspaceRoot, "README.md"), "# Readme\n");
   const client = {
-    listDirectory: (root: string, file: string) => readdir(path.resolve(root, file)),
+    listDirectory: (root: string, file: string) => listDirectory(root, file),
   };
   for (const file of ["docs/guides", "docs/reports.v1"]) {
     await expect(
@@ -73,7 +84,7 @@ it("opens an existing absolute folder outside the workspace without a trailing s
       if (path.relative(cwd, absolute).split(path.sep)[0] === "..") {
         throw new Error("Access outside of workspace is not allowed");
       }
-      return readdir(absolute);
+      return listDirectory(cwd, requestedPath);
     },
     getDirectorySuggestions: async () => ({ entries: [], error: null }),
   };
@@ -118,8 +129,7 @@ it.each([
     workspaceRoot,
     resolveRelativeFiles: true,
     client: {
-      listDirectory: (cwd: string, requestedPath: string) =>
-        readdir(path.resolve(cwd, requestedPath)),
+      listDirectory: (cwd: string, requestedPath: string) => listDirectory(cwd, requestedPath),
       getDirectorySuggestions: async () => ({
         entries: [{ path: `repo-a/${folder}`, kind: "file" as const }],
         error: null,
@@ -181,8 +191,8 @@ it("ignores an older probe after a newer file link opens", async () => {
 
 it("ignores a pending probe when its view is left", async () => {
   const { createInlinePathOpener } = await import("./path-open");
-  let resolveProbe!: (value: unknown) => void;
-  const pendingProbe = new Promise((resolve) => {
+  let resolveProbe!: (value: { entries: { name: string; kind: "file" }[] }) => void;
+  const pendingProbe = new Promise<{ entries: { name: string; kind: "file" }[] }>((resolve) => {
     resolveProbe = resolve;
   });
   const opened: string[] = [];
@@ -204,7 +214,7 @@ it("ignores a pending probe when its view is left", async () => {
   });
   const pending = opener.open({ raw: "./docs", path: "/repo/docs" }, "preferred");
   opener.cancel();
-  resolveProbe({});
+  resolveProbe({ entries: [] });
   await pending;
   expect(opened).toEqual([]);
 });

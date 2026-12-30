@@ -3093,45 +3093,9 @@ export class AgentManager {
     origin: FirstSessionOrigin,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
-    config = this.withConvertedOptions(config);
-    // A reopened agent was created before: its record already holds what the hooks decided.
-    if (this.pluginLifecycle && !config.internal && origin.kind === "created") {
-      const sent = exposeFeatureValuesToHook(config);
-      const request = await this.pluginLifecycle.before(
-        "agent.create.before",
-        {
-          config: sent,
-          env: options.env,
-          metadata: options.metadata ?? {},
-          workspaceId: options.workspaceId ?? null,
-        },
-        options.caller,
-      );
-      // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. A plugin written
-      // against the previous SDK edits `config.featureValues`.
-      config = {
-        ...foldHookFeatureValues({
-          returned: request.config,
-          sent,
-          convert: (values) => this.convertLegacyOptions(request.config.provider, values),
-        }),
-        internal: config.internal,
-      };
-      options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
-    }
-    if (hasIndependentHistory(config)) config = { ...config, cwd: resolveIndependentCwd(config) };
-    const topology = getTmuxTopology();
-    if (topology && config.provider === "pi") {
-      const workspaceId =
-        options.workspaceId ??
-        (await topology.createWorkspace(undefined, config.cwd, options.initialTitle ?? undefined))
-          .workspaceId;
-      options = {
-        ...options,
-        workspaceId,
-        env: { ...options.env, ...(await topology.agentEnv(workspaceId, resolvedAgentId)) },
-      };
-    }
+    const prepared = await this.prepareAgentCreation(config, resolvedAgentId, options, origin);
+    config = prepared.config;
+    options = prepared.options;
     config = await this.withInheritedToolPolicy(config, options.labels);
     if (origin.kind === "reopened") this.discardRuntimeState(resolvedAgentId);
     else await this.deleteAgentState(resolvedAgentId);
@@ -3183,16 +3147,69 @@ export class AgentManager {
       ...(origin.kind === "reopened" ? reopenedRegistrationOptions(origin) : {}),
     });
     this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
-    if (!agent.internal && origin.kind === "created") {
-      this.pluginLifecycle?.emit(
-        "agent.create.after",
+    this.emitAgentCreated(agent, origin, options.caller);
+    return agent;
+  }
+
+  private async prepareAgentCreation(
+    initialConfig: AgentSessionConfig,
+    agentId: string,
+    initialOptions: CreateAgentOptions,
+    origin: FirstSessionOrigin,
+  ): Promise<{ config: AgentSessionConfig; options: CreateAgentOptions }> {
+    let config = this.withConvertedOptions(initialConfig);
+    let options = initialOptions;
+    if (this.pluginLifecycle && !config.internal && origin.kind === "created") {
+      const sent = exposeFeatureValuesToHook(config);
+      const request = await this.pluginLifecycle.before(
+        "agent.create.before",
         {
-          agent: describeHookAgent({ ...agent, title: agent.config.title }),
+          config: sent,
+          env: options.env,
+          metadata: options.metadata ?? {},
+          workspaceId: options.workspaceId ?? null,
         },
         options.caller,
       );
+      // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. A plugin written
+      // against the previous SDK edits `config.featureValues`.
+      config = {
+        ...foldHookFeatureValues({
+          returned: request.config,
+          sent,
+          convert: (values) => this.convertLegacyOptions(request.config.provider, values),
+        }),
+        internal: config.internal,
+      };
+      options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
     }
-    return agent;
+    if (hasIndependentHistory(config)) config = { ...config, cwd: resolveIndependentCwd(config) };
+    const topology = getTmuxTopology();
+    if (topology && config.provider === "pi") {
+      const workspaceId =
+        options.workspaceId ??
+        (await topology.createWorkspace(undefined, config.cwd, options.initialTitle ?? undefined))
+          .workspaceId;
+      options = {
+        ...options,
+        workspaceId,
+        env: { ...options.env, ...(await topology.agentEnv(workspaceId, agentId)) },
+      };
+    }
+    return { config, options };
+  }
+
+  private emitAgentCreated(
+    agent: ManagedAgent,
+    origin: FirstSessionOrigin,
+    caller: DaemonCaller | undefined,
+  ): void {
+    if (agent.internal || origin.kind !== "created") return;
+    this.pluginLifecycle?.emit(
+      "agent.create.after",
+      { agent: describeHookAgent({ ...agent, title: agent.config.title }) },
+      caller,
+    );
   }
 
   private buildCreateSessionOptions(options?: {
@@ -4711,31 +4728,12 @@ export class AgentManager {
     const preClosure = options?.preClosure ?? (await this.captureAndStopPendingResume(agentId));
     const agent = this.agents.get(agentId);
     if (!agent) {
-      // A concurrent archive or runtime close may have retired or unloaded the live entry
-      // while this call waited behind it in the agent's lifecycle lane.
-      const retiredInternal = this.getRetiredInternalAgent(agentId);
-      if (retiredInternal) {
-        return { archivedAt: retiredInternal.record.archivedAt };
-      }
-      if (this.registry) {
-        const stored = await this.registry.get(agentId);
-        if (stored) {
-          if (stored.archivedAt) {
-            return { archivedAt: stored.archivedAt };
-          }
-          const archived = await this.archiveSnapshotUnlocked(
-            agentId,
-            requestedArchivedAt ?? new Date().toISOString(),
-            { actorAgentId: options?.actorAgentId, preClosure, admitted: options?.admitted },
-          );
-          if (!archived.archivedAt) {
-            throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
-          }
-          return { archivedAt: archived.archivedAt };
-        }
-      }
-      validateAgentId(agentId, "archiveAgent");
-      throw new Error(`Unknown agent '${agentId}'`);
+      return this.archiveUnloadedAgentUnlocked(agentId, requestedArchivedAt, {
+        actorAgentId: options?.actorAgentId,
+        caller: options?.caller,
+        preClosure,
+        admitted: options?.admitted,
+      });
     }
     await this.awaitArchiveBefore(agentId, options?.admitted);
     await this.cancelAgentRunBefore(agentId, "archive");
@@ -4793,6 +4791,7 @@ export class AgentManager {
       actorAgentId?: string;
       caller?: DaemonCaller;
       preClosure: PreClosureActiveState;
+      admitted?: ReadonlySet<string>;
     },
   ): Promise<{ archivedAt: string }> {
     // A concurrent archive or runtime close may have retired or unloaded the live entry

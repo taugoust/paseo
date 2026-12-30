@@ -56,12 +56,35 @@ function summarizeRecentTimeline(items: readonly AgentTimelineItem[]): string {
       return [];
     })
     .slice(-12);
-  return [
-    "Recent user messages:",
-    ...userMessages,
-    "\nRecent agent activity:",
-    ...activity,
-  ].join("\n").slice(-6000);
+  return ["Recent user messages:", ...userMessages, "\nRecent agent activity:", ...activity]
+    .join("\n")
+    .slice(-6000);
+}
+
+async function recentWorkspaceTitleTimeline(
+  agentManager: AgentManager,
+  agentId: string,
+): Promise<{ items: AgentTimelineItem[]; userMessageCount: number }> {
+  const head = await agentManager.describeTimeline(agentId);
+  const recentUsers: AgentTimelineItem[] = [];
+  const recentActivity: AgentTimelineItem[] = [];
+  let userMessageCount = 0;
+  for await (const row of agentManager.walkTimelineBack(agentId, {
+    expected: { epoch: head.epoch, retirementCount: head.retirementCount },
+  })) {
+    if (row.item.type === "user_message") {
+      userMessageCount += 1;
+      if (recentUsers.length < 10) recentUsers.push(row.item);
+    } else if (
+      (row.item.type === "assistant_message" || row.item.type === "tool_call") &&
+      recentActivity.length < 12
+    ) {
+      recentActivity.push(row.item);
+    }
+  }
+  recentUsers.reverse();
+  recentActivity.reverse();
+  return { items: [...recentUsers, ...recentActivity], userMessageCount };
 }
 
 export class WorkspaceAutoName {
@@ -100,7 +123,11 @@ export class WorkspaceAutoName {
       const previous = this.previousLifecycle.get(event.agent.id);
       this.previousLifecycle.set(event.agent.id, event.agent.lifecycle);
       if (previous === "running" && event.agent.lifecycle === "idle" && event.agent.workspaceId) {
-        this.scheduleForIdle({ agentId: event.agent.id, workspaceId: event.agent.workspaceId, cwd: event.agent.cwd });
+        this.scheduleForIdle({
+          agentId: event.agent.id,
+          workspaceId: event.agent.workspaceId,
+          cwd: event.agent.cwd,
+        });
       }
     });
   }
@@ -128,10 +155,9 @@ export class WorkspaceAutoName {
     if (!this.workspaceRegistry.get) return;
     const workspace = await this.workspaceRegistry.get(input.workspaceId);
     if (!workspace?.autoTitle || !workspace.title) return;
-    const timeline = await this.agentManager.getTimeline(input.agentId);
-    const userMessages = timeline.filter((item) => item.type === "user_message");
-    if (userMessages.length - workspace.autoTitleMessageCount < 10) return;
-    const conversation = summarizeRecentTimeline(timeline);
+    const timeline = await recentWorkspaceTitleTimeline(this.agentManager, input.agentId);
+    if (timeline.userMessageCount - workspace.autoTitleMessageCount < 10) return;
+    const conversation = summarizeRecentTimeline(timeline.items);
     const agent = this.agentManager.getAgent(input.agentId);
     const result = await this.generateTitleDecision({
       agentManager: this.agentManager,
@@ -153,7 +179,7 @@ export class WorkspaceAutoName {
     if (!result) {
       await this.workspaceRegistry.update(input.workspaceId, (current) =>
         current.autoTitle && current.title === workspace.title
-          ? { ...current, autoTitleMessageCount: userMessages.length }
+          ? { ...current, autoTitleMessageCount: timeline.userMessageCount }
           : current,
       );
       return;
@@ -167,7 +193,7 @@ export class WorkspaceAutoName {
         ...(result.action === "rename" && result.title !== current.title
           ? { title: result.title }
           : {}),
-        autoTitleMessageCount: userMessages.length,
+        autoTitleMessageCount: timeline.userMessageCount,
         updatedAt: new Date().toISOString(),
       };
     });
@@ -175,7 +201,6 @@ export class WorkspaceAutoName {
       await this.emitWorkspaceUpdateForWorkspaceId(input.workspaceId);
     }
   }
-
 
   scheduleForWorktree(
     input: {
@@ -295,7 +320,10 @@ export class WorkspaceAutoName {
     await this.workspaceRegistry.update(workspaceId, (current) => {
       let title = current.title;
       let autoTitle = current.autoTitle;
-      if (!current.titleManuallySet && (!title || (input.promptTitle && title === input.promptTitle))) {
+      if (
+        !current.titleManuallySet &&
+        (!title || (input.promptTitle && title === input.promptTitle))
+      ) {
         title = input.title;
         autoTitle = true;
       }

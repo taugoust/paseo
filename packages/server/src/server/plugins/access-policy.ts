@@ -194,7 +194,10 @@ export function intersectOptionalCeilings(
   return intersectPermissions(current, next);
 }
 
-export type PluginDecisionHookName = Exclude<keyof PluginHookChecks, "workspace.archive.before">;
+export type PluginDecisionHookName = Exclude<
+  keyof PluginHookChecks,
+  "agent.archive.before" | "workspace.archive.before"
+>;
 
 export const decisionHookParsers = {
   "access.admit.before": parseAccessAdmitDecision,

@@ -3000,7 +3000,7 @@ function createToolCatalog(
     async ({ agentId: requestedAgentId }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
       const { cancelled } = await cancelAgentRunCommand(
-        { agentManager, agentStorage, logger: childLogger },
+        { agentManager, logger: childLogger },
         agentId,
       );
       return {

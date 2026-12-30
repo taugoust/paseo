@@ -236,7 +236,10 @@ export async function archiveWorkspaceContents(
         if (dependencies.agentManager.getAgent(agentId)) {
           return dependencies.agentManager.archiveAgent(agentId, archivedAt, options);
         }
-        return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, options);
+        return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, {
+          actorAgentId: options.actorAgentId,
+          admitted: options.admitted,
+        });
       }),
     ),
     Promise.allSettled([dependencies.killTerminalsForWorkspace(workspaceId)]),

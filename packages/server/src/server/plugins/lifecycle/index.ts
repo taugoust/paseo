@@ -325,9 +325,9 @@ export type { PluginDecisionHookName };
 
 export interface PluginLifecycle {
   hasHook?(name: keyof PluginHookEvents | PluginDecisionHookName): boolean;
-  wait(
-    name: "worktree.create.after",
-    payload: PluginHookPayload<"worktree.create.after">,
+  wait<Name extends "worktree.create.after" | "agent.archive.before">(
+    name: Name,
+    payload: PluginHookPayload<Name>,
     context?: PluginLifecycleEmitContext,
   ): Promise<void>;
   emit<Name extends keyof PluginHookEvents>(

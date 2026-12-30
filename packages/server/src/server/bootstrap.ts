@@ -1806,8 +1806,7 @@ async function assemblePaseoDaemon({
         agentStorage,
         agentProjector,
         createAgent,
-        interruptAgent: (agentId) =>
-          cancelAgentRunCommand({ agentManager, agentStorage, logger }, agentId),
+        interruptAgent: (agentId) => cancelAgentRunCommand({ agentManager, logger }, agentId),
         archiveWorkspace: archiveWorkspaceByIdExternal,
         cleanupFailedCreate: (input) =>
           hubAgentLifecycle.cleanupCreatedWorktreeAfterFailedAgentCreate(input),

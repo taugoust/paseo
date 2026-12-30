@@ -10,6 +10,7 @@ import { TmuxTopology, type Snapshot } from "../tmux-topology.js";
 
 const topologyId = (kind: string, ...parts: string[]) => terminalTopologyId(kind, "tmux", ...parts);
 import type { StoredAgentRecord } from "./agent-storage.js";
+import type { AgentConfigPatch } from "./agent-manager.js";
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
@@ -127,8 +128,8 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     this.notifiedAgentIds.push(agentId);
   }
 
-  async setAgentMode(agentId: string, modeId: string) {
-    this.modeUpdates.push({ agentId, modeId });
+  async applyAgentConfig(agentId: string, patch: AgentConfigPatch) {
+    if (patch.modeId !== undefined) this.modeUpdates.push({ agentId, modeId: patch.modeId });
     return null;
   }
 

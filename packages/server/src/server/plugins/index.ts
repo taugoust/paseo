@@ -170,6 +170,7 @@ export class PluginService {
     { kind: "disable" | "remove"; completion: Promise<void> }
   >();
   private started = false;
+  private startupPromise: Promise<void> | null = null;
   private startupComplete = false;
   private stopping = false;
   private requiredFailureReported = false;
@@ -454,7 +455,16 @@ export class PluginService {
     return () => this.providerListeners.delete(listener);
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    this.startupPromise ??= this.startOnce();
+    return this.startupPromise;
+  }
+
+  async waitUntilStarted(): Promise<void> {
+    await this.startupPromise;
+  }
+
+  private async startOnce(): Promise<void> {
     if (this.started) return;
     this.started = true;
     const config = this.configStore.get();

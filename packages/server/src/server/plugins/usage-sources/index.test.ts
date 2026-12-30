@@ -2345,7 +2345,10 @@ test("agent usage keeps session identity and orders streamed reports determinist
     fetch: async () => ({ status: "available", windows: [] }),
   });
   const streamed: string[] = [];
-  const entries = await registry.listReports({ agentId: "agent", onReport: (entry) => streamed.push(entry.id) });
+  const entries = await registry.listReports({
+    agentId: "agent",
+    onReport: (entry) => streamed.push(entry.id),
+  });
   expect(agentId).toBe("agent");
   expect(streamed).toEqual(["pi:a-account", "pi:z-account"]);
   expect(entries.map((entry) => entry.id)).toEqual(streamed);

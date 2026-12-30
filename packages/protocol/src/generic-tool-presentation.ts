@@ -863,16 +863,19 @@ function guidanceText(presentation: unknown, fallback: string): string {
   if (presentation.operation === "list") {
     const records = Array.isArray(presentation.records) ? presentation.records : [];
     const lines = records.filter(record).map((item) => {
-      const question = typeof item.question === "string" && item.question ? item.question : "Question";
+      const question =
+        typeof item.question === "string" && item.question ? item.question : "Question";
       return typeof item.worker === "string" ? `${item.worker}: ${question}` : question;
     });
     return lines.length ? lines.join("\n") : "No guidance requests";
   }
-  return typeof presentation.answer === "string" && presentation.answer
-    ? presentation.answer
-    : typeof presentation.status === "string"
-      ? `Guidance ${presentation.status}`
-      : fallback;
+  if (typeof presentation.answer === "string" && presentation.answer) {
+    return presentation.answer;
+  }
+  if (typeof presentation.status === "string") {
+    return `Guidance ${presentation.status}`;
+  }
+  return fallback;
 }
 
 function harnessText(name: string, input: unknown, output: unknown): string {
