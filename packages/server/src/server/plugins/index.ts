@@ -352,7 +352,7 @@ export class PluginService {
   };
 
   readonly wait: PluginLifecycle["wait"] = async (name, payload, context) => {
-    await this.waitForRequiredPluginsReady();
+    if (name === "agent.archive.before") await this.waitForRequiredPluginsReady();
     await this.runtime.wait?.(name, payload, context);
   };
 

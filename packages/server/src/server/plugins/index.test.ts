@@ -2458,7 +2458,20 @@ describe("PluginService required plugin concurrency", () => {
       .finally(() => {
         archiveHookSettled = true;
       });
-    await Promise.resolve();
+    let worktreeHookSettled = false;
+    const worktreeHook = service
+      .wait("worktree.create.after", {
+        worktree: {
+          path: `${home}/worktree`,
+          branch: "feature",
+          sourceCheckout: home,
+          untrusted: false,
+        },
+      })
+      .finally(() => {
+        worktreeHookSettled = true;
+      });
+    await expect.poll(() => worktreeHookSettled).toBe(true);
     expect(launchSettled).toBe(false);
     expect(archiveHookSettled).toBe(false);
 
@@ -2466,6 +2479,7 @@ describe("PluginService required plugin concurrency", () => {
     await startup;
     await launch;
     await archiveHook;
+    await worktreeHook;
     expect(launchSettled).toBe(true);
     expect(archiveHookSettled).toBe(true);
     await service.stopAllPlugins();
