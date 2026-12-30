@@ -192,6 +192,9 @@ interface SessionTestAccess {
     upsert(record: unknown): Promise<unknown>;
   };
   agentUpdates: AgentUpdatesService;
+  workspaceDirectory: {
+    listObservationStatusByWorkspaceId(workspaceIds: ReadonlySet<string>): Promise<unknown>;
+  };
   interruptAgentIfRunning(agentId: string): unknown;
   reconcileWorkspaceRecord(workspaceId: string): Promise<{
     changed: boolean;
@@ -10481,6 +10484,104 @@ test("workspace.title.set.request with an unchanged title writes the registry on
       expect.objectContaining({ requestId: "req-title-2", accepted: true, title: "Payments work" }),
     ]);
     expect(stored?.title).toBe("Payments work");
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("workspace.title.set.response does not wait for another session's observation pass", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-title-latency-"));
+  try {
+    const logger = asSessionLogger(createTestLogger());
+    const projectRegistry = new FileBackedProjectRegistry(
+      path.join(workdir, "projects.json"),
+      logger,
+    );
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      logger,
+    );
+    await projectRegistry.upsert(
+      createPersistedProjectRecord({
+        projectId: "proj-1",
+        rootPath: REPO_CWD,
+        kind: "git",
+        displayName: "acme/repo",
+        createdAt: "2026-03-01T12:00:00.000Z",
+        updatedAt: "2026-03-01T12:00:00.000Z",
+      }),
+    );
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-1",
+        projectId: "proj-1",
+        cwd: REPO_CWD,
+        kind: "local_checkout",
+        displayName: "main",
+        createdAt: "2026-03-01T12:00:00.000Z",
+        updatedAt: "2026-03-01T12:00:00.000Z",
+      }),
+    );
+    const requesterMessages: SessionOutboundMessage[] = [];
+    const otherMessages: SessionOutboundMessage[] = [];
+    const requester = createSessionForWorkspaceTests({
+      onMessage: (message) => requesterMessages.push(message),
+      projectRegistry,
+      workspaceRegistry,
+    });
+    const other = createSessionForWorkspaceTests({
+      onMessage: (message) => otherMessages.push(message),
+      projectRegistry,
+      workspaceRegistry,
+    });
+    for (const [session, subscriptionId] of [
+      [requester, "sub-requester"],
+      [other, "sub-other"],
+    ] as const) {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: subscriptionId,
+        subscribe: { subscriptionId },
+      });
+    }
+    // The observation pass aggregates every subscribed workspace's agents. Hold the other
+    // session's pass, as a busy host does, and the title write must still answer.
+    const observationPass = deferred<void>();
+    let heldPasses = 0;
+    const listStatus = other.workspaceDirectory.listObservationStatusByWorkspaceId.bind(
+      other.workspaceDirectory,
+    );
+    other.workspaceDirectory.listObservationStatusByWorkspaceId = async (workspaceIds) => {
+      heldPasses++;
+      await observationPass.promise;
+      return listStatus(workspaceIds);
+    };
+
+    const request = requester.handleMessage({
+      type: "workspace.title.set.request",
+      workspaceId: "ws-1",
+      title: "Payments work",
+      requestId: "req-title",
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(findByType(requesterMessages, "workspace.title.set.response")?.payload).toEqual(
+          expect.objectContaining({ requestId: "req-title", accepted: true }),
+        ),
+      );
+      expect(heldPasses).toBeGreaterThan(0);
+      expect(
+        filterByType(otherMessages, "workspace_update").map((update) => update.payload),
+      ).toContainEqual(
+        expect.objectContaining({
+          kind: "upsert",
+          workspace: expect.objectContaining({ id: "ws-1", title: "Payments work" }),
+        }),
+      );
+    } finally {
+      observationPass.resolve();
+      await request;
+    }
   } finally {
     rmSync(workdir, { recursive: true, force: true });
   }

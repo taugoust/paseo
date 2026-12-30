@@ -2564,8 +2564,9 @@ export class Session {
       if (this.isCleanedUp) {
         return;
       }
-      // Not awaited: the registry write resolves only after every session's listener, and clients
-      // already have the update. An observation pass can take as long as its slowest read.
+      // Registry writers await every session's listener. Keep the full observation pass
+      // outside that wait; it can take as long as its slowest read, so coalesce it (#155).
+
       this.workspaceObservation.scheduleReconcile({ immediate: true });
     } catch (error) {
       this.sessionLogger.warn(
