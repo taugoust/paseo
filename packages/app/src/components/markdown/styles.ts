@@ -1,14 +1,22 @@
 import type { MarkdownStyle } from "react-native-enriched-markdown";
-import {
-  getMarkdownCodeMetrics,
-  getMarkdownHeadingMetrics,
-  getMarkdownTextMetrics,
-} from "@getpaseo/plugin/shared";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
 
 // iOS Safari needs the prefix to override the gesture host's selection suppression.
 const WEB_CONTAINER = { userSelect: "text", WebkitUserSelect: "text" } as const;
+
+export interface MarkdownStylesResult {
+  markdownStyle: MarkdownStyle & { paragraph: { color: string } };
+  selectionColor: string;
+  containerStyle?: typeof WEB_CONTAINER;
+}
+
+const markdownStylesCache = new WeakMap<Theme, Map<string, MarkdownStylesResult>>();
+
+/** How Paseo draws a link it recognizes itself. */
+export function markdownLinkLook(theme: Theme) {
+  return { color: theme.colors.accentBright, underline: false };
+}
 
 export function createMarkdownStyles(
   theme: Theme,
@@ -17,35 +25,40 @@ export function createMarkdownStyles(
     muted = false,
     blockGap,
   }: { compact?: boolean; muted?: boolean; blockGap: number },
-): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
+): MarkdownStylesResult {
+  let byVariant = markdownStylesCache.get(theme);
+  const cacheKey = `${compact ? 1 : 0}:${muted ? 1 : 0}:${blockGap}`;
+  const cached = byVariant?.get(cacheKey);
+  if (cached) return cached;
+
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
-  const textMetrics = getMarkdownTextMetrics(fontSize);
-  const codeMetrics = getMarkdownCodeMetrics(theme.fontSize.code, fontSize);
+  const link = markdownLinkLook(theme);
   const paragraph = {
-    ...textMetrics,
+    fontSize,
     fontFamily: theme.fontFamily.ui,
     lineHeight: Math.round(fontSize * 1.4),
     color: muted ? theme.colors.foregroundMuted : theme.colors.foreground,
     ...block,
   };
-  const heading = (level: number) => ({
+  const heading = (scale: number) => ({
     ...paragraph,
-    ...getMarkdownHeadingMetrics(fontSize, level),
+    fontSize: Math.round(fontSize * scale),
+    lineHeight: Math.round(fontSize * scale * 1.3),
     fontWeight: "bold",
   });
-  return {
+  const result: MarkdownStylesResult = {
     containerStyle: isWeb ? WEB_CONTAINER : undefined,
     selectionColor: theme.colors.terminal.selectionBackground,
     markdownStyle: {
       paragraph,
-      h1: heading(1),
-      h2: heading(2),
-      h3: heading(3),
-      h4: heading(4),
-      h5: heading(5),
-      h6: { ...heading(6), color: theme.colors.foregroundMuted },
+      h1: heading(1.6),
+      h2: heading(1.4),
+      h3: heading(1.2),
+      h4: heading(1.1),
+      h5: heading(1),
+      h6: { ...heading(1), color: theme.colors.foregroundMuted },
       list: {
         ...paragraph,
         bulletColor: theme.colors.foregroundMuted,
@@ -70,27 +83,28 @@ export function createMarkdownStyles(
           caution: { color: theme.colors.statusDanger, backgroundColor: theme.colors.surface2 },
         },
       },
-      link: { color: theme.colors.accentBright, underline: false },
+      link,
       linkVariants: {
         "^(?!https?://).+": {
-          color: theme.colors.accentBright,
+          color: link.color,
         },
       },
       code: {
         fontFamily: theme.fontFamily.mono === "ui-monospace" && !isWeb ? "" : theme.fontFamily.mono,
-        fontScale: codeMetrics.fontSize / fontSize,
+        fontScale: theme.fontSize.code / fontSize,
         color: theme.colors.foreground,
         backgroundColor: theme.colors.surface2,
         borderColor: "transparent",
       },
       codeBlock: {
         ...paragraph,
-        ...codeMetrics,
         fontFamily: theme.fontFamily.mono === "ui-monospace" && !isWeb ? "" : theme.fontFamily.mono,
+        fontSize: theme.fontSize.code,
         backgroundColor: theme.colors.surface2,
         borderColor: theme.colors.border,
         borderRadius: 8,
         padding: 12,
+        syntaxColors: { ...theme.colors.syntax },
       },
       table: {
         ...paragraph,
@@ -122,4 +136,10 @@ export function createMarkdownStyles(
       },
     },
   };
+  if (!byVariant) {
+    byVariant = new Map();
+    markdownStylesCache.set(theme, byVariant);
+  }
+  byVariant.set(cacheKey, result);
+  return result;
 }

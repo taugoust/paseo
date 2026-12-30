@@ -1,21 +1,8 @@
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { resolveInlinePathOpen, type InlinePathClient } from "./path-open";
-import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
-
-const filesystemClient: Pick<InlinePathClient, "listDirectory"> = {
-  async listDirectory(root, file) {
-    const entries = await readdir(path.resolve(root, file), { withFileTypes: true });
-    return {
-      entries: entries.map((entry) => ({
-        name: entry.name,
-        kind: entry.isDirectory() ? "directory" : "file",
-      })),
-    };
-  },
-};
+import { resolveInlinePathOpen } from "./path-open";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -29,7 +16,9 @@ it("distinguishes dotted and extensionless folders from files using the filesyst
   await mkdir(path.join(workspaceRoot, "docs/reports.v1"));
   await writeFile(path.join(workspaceRoot, "Makefile"), "all:\n");
   await writeFile(path.join(workspaceRoot, "README.md"), "# Readme\n");
-  const client = filesystemClient;
+  const client = {
+    listDirectory: (root: string, file: string) => readdir(path.resolve(root, file)),
+  };
   for (const file of ["docs/guides", "docs/reports.v1"]) {
     await expect(
       resolveInlinePathOpen({ file, directory: "docs", workspaceRoot, client }),
@@ -84,7 +73,7 @@ it("opens an existing absolute folder outside the workspace without a trailing s
       if (path.relative(cwd, absolute).split(path.sep)[0] === "..") {
         throw new Error("Access outside of workspace is not allowed");
       }
-      return filesystemClient.listDirectory(cwd, requestedPath);
+      return readdir(absolute);
     },
     getDirectorySuggestions: async () => ({ entries: [], error: null }),
   };
@@ -107,48 +96,57 @@ it("opens an existing absolute folder outside the workspace without a trailing s
   await expect(destination(folder)).resolves.toEqual({ kind: "outsideDirectory", path: folder });
 });
 
-it("opens an absolute agent link when the file pane uses a different workspace root", async () => {
-  const { createInlinePathOpener } = await import("./path-open");
+it.each([
+  ["./docs/guides", "docs/guides"],
+  ["./docs/guides/", "docs/guides"],
+  ["./docs/reports.v1", "docs/reports.v1"],
+  ["./.github/workflows", ".github/workflows"],
+  ["docs/guides", "docs/guides"],
+  ["docs/guides/", "docs/guides"],
+  ["docs/指南", "docs/指南"],
+  ["examples/next.js/", "examples/next.js"],
+  ["examples/next.js", "examples/next.js"],
+])("opens the chat link %s as a folder, not a same-named nested file", async (link, folder) => {
+  const workspaceRoot = await mkdtemp(path.join(tmpdir(), "chat-folder-link-"));
+  roots.push(workspaceRoot);
+  await mkdir(path.join(workspaceRoot, folder), { recursive: true });
+
   const { classifyForResolution } = await import("./resolver");
-  const paneRoot = await mkdtemp(path.join(tmpdir(), "agent-file-link-"));
-  roots.push(paneRoot);
-  const workspaceRoot = path.join(paneRoot, "research/qshell-project");
-  const fileDirectory = path.join(workspaceRoot, "paper/reviews/asplos-27");
-  await mkdir(fileDirectory, { recursive: true });
-  const filePath = path.join(fileDirectory, "revision-plan.md").split(path.sep).join("/");
-  await writeFile(filePath, "# Revision plan\n");
-  const resolution = classifyForResolution({ href: filePath }, { workspaceRoot });
-  if (resolution.kind !== "resolved" || resolution.value.kind !== "file") {
-    throw new Error("Expected an absolute file link");
-  }
-  const directoryRequests: string[] = [];
-  const opened: string[] = [];
-  const reads: Promise<string>[] = [];
+  const { createInlinePathOpener } = await import("./path-open");
+  const opened: Array<{ kind: "file" | "folder" | "outsideFolder"; path: string }> = [];
   const opener = createInlinePathOpener({
     workspaceRoot,
-    preserveResolvedFilePath: true,
+    resolveRelativeFiles: true,
     client: {
-      listDirectory: async (cwd, requestedPath) => {
-        directoryRequests.push(path.resolve(cwd, requestedPath));
-        return filesystemClient.listDirectory(cwd, requestedPath);
-      },
-      getDirectorySuggestions: async () => ({ entries: [], error: null }),
+      listDirectory: (cwd: string, requestedPath: string) =>
+        readdir(path.resolve(cwd, requestedPath)),
+      getDirectorySuggestions: async () => ({
+        entries: [{ path: `repo-a/${folder}`, kind: "file" as const }],
+        error: null,
+      }),
     },
     openFile: (location) => {
-      opened.push(location.path);
-      const target = resolveFilePreviewReadTarget({ path: location.path, workspaceRoot: paneRoot });
-      if (!target) throw new Error("Expected a file preview read target");
-      reads.push(readFile(path.resolve(target.cwd, target.path), "utf8"));
+      opened.push({ kind: "file", path: location.path });
     },
-    openDirectory: (directory) => opened.push(directory),
-    openOutsideDirectory: (directory) => opened.push(directory),
+    openDirectory: (directory) => {
+      opened.push({ kind: "folder", path: directory });
+    },
+    openOutsideDirectory: (directory) => {
+      opened.push({ kind: "outsideFolder", path: directory });
+    },
   });
+  // Markdown hands the resolver a percent-encoded href.
+  const resolution = classifyForResolution(
+    { href: encodeURI(link), text: "Open folder" },
+    { workspaceRoot },
+  );
+  if (resolution.kind !== "resolved" || resolution.value.kind !== "file") {
+    throw new Error("Expected an explicit path link");
+  }
 
   await opener.open(resolution.value.target, "preferred");
 
-  expect(opened).toEqual([filePath]);
-  expect(await Promise.all(reads)).toEqual(["# Revision plan\n"]);
-  expect(directoryRequests).toEqual([fileDirectory]);
+  expect(opened).toEqual([{ kind: "folder", path: folder }]);
 });
 
 it("ignores an older probe after a newer file link opens", async () => {
@@ -183,12 +181,10 @@ it("ignores an older probe after a newer file link opens", async () => {
 
 it("ignores a pending probe when its view is left", async () => {
   const { createInlinePathOpener } = await import("./path-open");
-  let resolveProbe!: (value: Awaited<ReturnType<InlinePathClient["listDirectory"]>>) => void;
-  const pendingProbe = new Promise<Awaited<ReturnType<InlinePathClient["listDirectory"]>>>(
-    (resolve) => {
-      resolveProbe = resolve;
-    },
-  );
+  let resolveProbe!: (value: unknown) => void;
+  const pendingProbe = new Promise((resolve) => {
+    resolveProbe = resolve;
+  });
   const opened: string[] = [];
   const opener = createInlinePathOpener({
     workspaceRoot: "/repo",
@@ -208,7 +204,7 @@ it("ignores a pending probe when its view is left", async () => {
   });
   const pending = opener.open({ raw: "./docs", path: "/repo/docs" }, "preferred");
   opener.cancel();
-  resolveProbe({ entries: [{ name: "docs", kind: "directory" }] });
+  resolveProbe({});
   await pending;
   expect(opened).toEqual([]);
 });

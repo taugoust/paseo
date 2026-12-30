@@ -31,6 +31,8 @@ let
       fetchNpmDeps
       nodejs_22
       npmDepsHash
+      procps
+      stdenv
       version
       ;
   };

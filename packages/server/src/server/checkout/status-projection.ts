@@ -18,6 +18,19 @@ type CheckoutPrStatusWireStatus = Omit<CheckoutPrStatusPayloadStatus, "forge"> &
   forge?: string;
 };
 
+const SHORT_SHA_LENGTH = 7;
+
+function projectHeadConflictsAndFetch({ git, fetchState }: WorkspaceGitLocalSnapshot) {
+  const { headSha, conflictedCount } = git;
+  return {
+    headShortSha: headSha?.slice(0, SHORT_SHA_LENGTH) ?? null,
+    ...(conflictedCount === undefined
+      ? {}
+      : { hasConflicts: conflictedCount > 0, conflictedCount }),
+    ...(fetchState ? { fetchState } : {}),
+  };
+}
+
 export function buildCheckoutStatusPayloadFromSnapshot({
   cwd,
   requestId,
@@ -31,7 +44,6 @@ export function buildCheckoutStatusPayloadFromSnapshot({
     return {
       cwd,
       isGit: false,
-      diffStat: null,
       repoRoot: null,
       worktreeRelativeCwd: null,
       currentBranch: null,
@@ -53,61 +65,70 @@ export function buildCheckoutStatusPayloadFromSnapshot({
     throw new Error("Workspace git snapshot is missing required checkout status fields");
   }
 
-  const { git } = snapshot;
-  if (git.isPaseoOwnedWorktree) {
-    if (git.mainRepoRoot === null || git.baseRef === null) {
+  if (snapshot.git.isPaseoOwnedWorktree) {
+    if (snapshot.git.mainRepoRoot === null || snapshot.git.baseRef === null) {
       throw new Error("Workspace git snapshot is missing required worktree status fields");
     }
 
     return {
-      ...gitStatusFields(snapshot, snapshot.git.repoRoot, snapshot.git.isDirty),
       cwd,
-      mainRepoRoot: git.mainRepoRoot,
-      worktreeRelativeCwd: git.worktreeRelativeCwd,
-      baseRef: git.baseRef,
-      defaultBaseRef: git.defaultBaseRef,
-      baseRefBranch: git.baseRefBranch,
+      isGit: true,
+      repoRoot: snapshot.git.repoRoot,
+      mainRepoRoot: snapshot.git.mainRepoRoot,
+      worktreeRelativeCwd: snapshot.git.worktreeRelativeCwd,
+      currentBranch: snapshot.git.currentBranch ?? null,
+      isDirty: snapshot.git.isDirty,
+      ...projectHeadConflictsAndFetch(snapshot),
+      baseRef: snapshot.git.baseRef,
+      baseRefExact: snapshot.git.baseRefExact,
+      comparisonBaseRef: snapshot.git.comparisonBaseRef,
+      defaultBaseRef: snapshot.git.defaultBaseRef,
+      baseRefBranch: snapshot.git.baseRefBranch,
+      aheadBehind: snapshot.git.aheadBehind ?? null,
+      upstreamRef: snapshot.git.upstreamRef ?? null,
+      aheadOfOrigin: snapshot.git.aheadOfOrigin ?? null,
+      behindOfOrigin: snapshot.git.behindOfOrigin ?? null,
+      upstreamState: snapshot.git.upstreamState,
+      hasRemote: snapshot.git.hasRemote,
+      pullRemote: snapshot.git.pullRemote,
+      pushRemote: snapshot.git.pushRemote,
+      firstPushRemote: snapshot.git.firstPushRemote,
+      remoteUrl: snapshot.git.remoteUrl,
+      ...(snapshot.forgeWeb ? { forgeWeb: snapshot.forgeWeb } : {}),
       isPaseoOwnedWorktree: true,
+      error: null,
       requestId,
     };
   }
 
   return {
-    ...gitStatusFields(snapshot, snapshot.git.repoRoot, snapshot.git.isDirty),
     cwd,
-    mainRepoRoot: git.mainRepoRoot,
-    worktreeRelativeCwd: git.worktreeRelativeCwd,
-    baseRef: git.baseRef ?? null,
-    defaultBaseRef: git.defaultBaseRef,
-    baseRefBranch: git.baseRefBranch,
-    isPaseoOwnedWorktree: false,
-    requestId,
-  };
-}
-
-/** The checkout status fields shared by plain checkouts and Paseo worktrees. */
-function gitStatusFields(snapshot: WorkspaceGitLocalSnapshot, repoRoot: string, isDirty: boolean) {
-  const { git } = snapshot;
-  return {
-    isGit: true as const,
-    diffStat: git.diffStat ?? null,
-    repoRoot,
-    currentBranch: git.currentBranch ?? null,
-    isDirty,
-    baseRefExact: git.baseRefExact,
-    comparisonBaseRef: git.comparisonBaseRef,
-    aheadBehind: git.aheadBehind ?? null,
-    upstreamRef: git.upstreamRef ?? null,
-    aheadOfOrigin: git.aheadOfOrigin ?? null,
-    behindOfOrigin: git.behindOfOrigin ?? null,
-    upstreamState: git.upstreamState,
-    hasRemote: git.hasRemote,
-    pullRemote: git.pullRemote,
-    pushRemote: git.pushRemote,
-    firstPushRemote: git.firstPushRemote,
-    remoteUrl: git.remoteUrl,
+    isGit: true,
+    repoRoot: snapshot.git.repoRoot,
+    mainRepoRoot: snapshot.git.mainRepoRoot,
+    worktreeRelativeCwd: snapshot.git.worktreeRelativeCwd,
+    currentBranch: snapshot.git.currentBranch ?? null,
+    isDirty: snapshot.git.isDirty,
+    ...projectHeadConflictsAndFetch(snapshot),
+    baseRef: snapshot.git.baseRef ?? null,
+    baseRefExact: snapshot.git.baseRefExact,
+    comparisonBaseRef: snapshot.git.comparisonBaseRef,
+    defaultBaseRef: snapshot.git.defaultBaseRef,
+    baseRefBranch: snapshot.git.baseRefBranch,
+    aheadBehind: snapshot.git.aheadBehind ?? null,
+    upstreamRef: snapshot.git.upstreamRef ?? null,
+    aheadOfOrigin: snapshot.git.aheadOfOrigin ?? null,
+    behindOfOrigin: snapshot.git.behindOfOrigin ?? null,
+    upstreamState: snapshot.git.upstreamState,
+    hasRemote: snapshot.git.hasRemote,
+    pullRemote: snapshot.git.pullRemote,
+    pushRemote: snapshot.git.pushRemote,
+    firstPushRemote: snapshot.git.firstPushRemote,
+    remoteUrl: snapshot.git.remoteUrl,
     ...(snapshot.forgeWeb ? { forgeWeb: snapshot.forgeWeb } : {}),
+    isPaseoOwnedWorktree: false,
     error: null,
+    requestId,
   };
 }
 
