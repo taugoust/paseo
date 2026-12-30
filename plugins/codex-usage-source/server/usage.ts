@@ -118,6 +118,9 @@ export async function discover(
       env: scope.env,
       home: scope.env.HOME || scope.env.USERPROFILE || homedir(),
     };
+  // Pi account selection is session-owned; global auth.json is not authoritative.
+  if (scope.kind === "session" && scope.provider === "pi") return [];
+
   const { routes, codexHome } =
     scope.kind === "global" ? globalRoutes(scope, lookup) : sessionRoutes(scope, lookup);
   const keyring = codexHome ? await keyringAccount(scope, codexHome, lookup) : null;
