@@ -10,7 +10,7 @@
 //   replace         manager.replaceAgentRun, then its stream
 //   cancel          manager.cancelAgentRun
 //   archive         archiveAgentCommand
-//   switchStart     manager.switchAgentProvider, held inside admitFirstTurn (the reservation)
+//   switchStart     manager.switchAgentProvider, held inside source session close after reservation
 //   switchFinish    releases it
 //   ackTimeout      fires the manager's 15 s wait of that cancel call
 //   settleTimeout   fires the manager's 2 s settlement wait of that cancel call
@@ -610,10 +610,7 @@ class Replay {
     }
     check("retired", after.pi.retired, this.child.signals.includes("SIGKILL"));
     const inFlight = after.mgr.active !== "NoSlot" || after.mgr.switching === "SwReserved";
-    const realInFlight =
-      (this.manager.getAgent(this.agentId)
-        ? this.manager.hasInFlightRun(this.agentId)
-        : false) || this.switching?.state === "pending";
+    const realInFlight = this.manager.hasInFlightRun(this.agentId);
     check("in-flight", inFlight, realInFlight);
     if (this.manager.getAgent(this.agentId) && after.mgr.active !== "NoSlot")
       check("interrupt", interruptKey(after), this.realInterrupt());
