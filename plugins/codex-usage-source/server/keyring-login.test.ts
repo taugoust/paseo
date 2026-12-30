@@ -81,9 +81,7 @@ async function installCodex(folder: string, scenario: object): Promise<string> {
   await writeFile(script, FAKE_CODEX.replace("#!/usr/bin/env node", `#!${process.execPath}`));
   await chmod(script, 0o755);
   await answer(scenario, folder);
-  if (process.platform !== "win32") return script;
-  await writeFile(`${script}.cmd`, '@node "%~dp0codex" %*\r\n');
-  return `${script}.cmd`;
+  return script;
 }
 
 function answer(scenario: object, folder = root) {
