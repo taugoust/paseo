@@ -352,6 +352,7 @@ export class PluginService {
   };
 
   readonly wait: PluginLifecycle["wait"] = async (name, payload, context) => {
+    await this.waitForRequiredPluginsReady();
     await this.runtime.wait?.(name, payload, context);
   };
 
@@ -502,6 +503,11 @@ export class PluginService {
               ? `paseo plugin unrequire ${failed[0]} --offline`
               : "paseo plugin unrequire <id> --offline";
           const message = `Required plugin${failed.length === 1 ? "" : "s"} failed to start: ${details}. Fix the plugin, or clear the required flag with "${recovery}" or in config.json.`;
+          this.requiredFailureReported = true;
+          this.dependencies.onRequiredPluginFailure?.({
+            pluginId: failed[0]!,
+            reason: this.errors.get(failed[0]!) ?? "plugin did not start",
+          });
           this.logger.fatal({ failedPlugins: failed }, message);
           await this.stopAllPlugins().catch(() => undefined);
           throw new Error(message);
@@ -1023,7 +1029,13 @@ export class PluginService {
       return;
     this.errors.delete(pluginId);
     try {
-      await this.startPlugin(pluginId, source.path, group);
+      if (source.required === true) {
+        await this.restart(() => this.startPlugin(pluginId, source.path, group), {
+          required: true,
+        });
+      } else {
+        await this.startPlugin(pluginId, source.path, group);
+      }
     } catch (error) {
       if (this.canPublish(pluginId)) this.recordFailure(pluginId, error);
     }
@@ -1392,6 +1404,19 @@ export class PluginService {
 
   private async waitForRequiredPluginsReady(): Promise<void> {
     while (this.requiredRestarts.size > 0) await Promise.all(this.requiredRestarts);
+    const running = new Set(this.runtime.catalog().map((plugin) => plugin.id));
+    const unavailable = Object.entries(this.configStore.get().plugins ?? {})
+      .filter(
+        ([pluginId, source]) =>
+          source.enabled !== false && source.required === true && !running.has(pluginId),
+      )
+      .map(([pluginId]) => pluginId)
+      .sort((left, right) => left.localeCompare(right));
+    if (unavailable.length > 0) {
+      throw new Error(
+        `Required plugin${unavailable.length === 1 ? "" : "s"} failed to start: ${unavailable.join(", ")}`,
+      );
+    }
     if (this.requiredFailureReported) {
       throw new Error("A required plugin failed; daemon is shutting down");
     }

@@ -2442,13 +2442,32 @@ describe("PluginService required plugin concurrency", () => {
     const launch = service.openSession(request).finally(() => {
       launchSettled = true;
     });
+    let archiveHookSettled = false;
+    const archiveHook = service
+      .wait("agent.archive.before", {
+        agent: {
+          id: "ag_1",
+          provider: "claude",
+          cwd: home,
+          title: null,
+          background: false,
+          labels: {},
+          metadata: {},
+        },
+      })
+      .finally(() => {
+        archiveHookSettled = true;
+      });
     await Promise.resolve();
     expect(launchSettled).toBe(false);
+    expect(archiveHookSettled).toBe(false);
 
     paused.releaseStart();
     await startup;
     await launch;
+    await archiveHook;
     expect(launchSettled).toBe(true);
+    expect(archiveHookSettled).toBe(true);
     await service.stopAllPlugins();
   });
 
@@ -2475,10 +2494,22 @@ describe("PluginService required plugin concurrency", () => {
     const startup = service.start();
     await expect.poll(() => gated.begun.includes("guard")).toBe(true);
     const launch = service.openSession(request);
+    const archiveHook = service.wait("agent.archive.before", {
+      agent: {
+        id: "ag_1",
+        provider: "claude",
+        cwd: home,
+        title: null,
+        background: false,
+        labels: {},
+        metadata: {},
+      },
+    });
     gated.fail("guard", new Error("startup failed"));
 
     await expect(startup).rejects.toThrow(/Required plugin failed to start: guard/);
     await expect(launch).rejects.toThrow(/Required plugin failed to start: guard/);
+    await expect(archiveHook).rejects.toThrow(/Required plugin failed to start: guard/);
     expect(failures).toEqual([{ pluginId: "guard", reason: "startup failed" }]);
   });
 
