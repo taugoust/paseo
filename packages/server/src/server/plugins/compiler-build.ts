@@ -327,11 +327,16 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         kind: PluginImportKind,
         typeOnly: boolean,
       ): Promise<Set<string>> {
-        const declaration = imports.resolve(specifier, file, kind);
+        const resolvedImport = imports.resolve(specifier, file, kind);
+        const declaration = resolvedImport?.filePath;
         const dependencyFiles = new Set<string>();
-        // Check TypeScript's physical resolution even when esbuild erases the import
-        // (for example, an import used only in a type position through a tsconfig path).
-        if (declaration) dependencyFiles.add(declaration);
+        // Check TypeScript's physical resolution for type-only imports and path-mapped local
+        // imports even when esbuild erases them. Do not traverse external JS dependencies twice.
+        if (
+          declaration &&
+          (typeOnly || /\.d\.[cm]?ts$/.test(declaration) || !resolvedImport.isExternalLibraryImport)
+        )
+          dependencyFiles.add(declaration);
         if (typeOnly && !declaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
         }

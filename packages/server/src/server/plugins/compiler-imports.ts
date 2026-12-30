@@ -17,6 +17,11 @@ interface ModuleImport {
   typeOnly: boolean;
 }
 
+interface ResolvedPluginImport {
+  filePath: string;
+  isExternalLibraryImport: boolean;
+}
+
 // Keep the TypeScript compiler off daemon startup. esbuild erases these edges, so
 // ownership validation needs the original syntax and declaration-aware resolution.
 export function createPluginImportReader(directory: string) {
@@ -42,11 +47,15 @@ export function createPluginImportReader(directory: string) {
   };
   const cache = ts.createModuleResolutionCache(directory, (file) => file, options);
   return {
-    resolve(specifier: string, importer: string, kind: PluginImportKind): string | undefined {
+    resolve(
+      specifier: string,
+      importer: string,
+      kind: PluginImportKind,
+    ): ResolvedPluginImport | undefined {
       const resolve = (containingFile: string) =>
         kind === "type-reference"
           ? ts.resolveTypeReferenceDirective(specifier, containingFile, options, ts.sys)
-              .resolvedTypeReferenceDirective?.resolvedFileName
+              .resolvedTypeReferenceDirective
           : ts.resolveModuleName(
               specifier,
               containingFile,
@@ -55,7 +64,7 @@ export function createPluginImportReader(directory: string) {
               cache,
               undefined,
               kind === "require-call" ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
-            ).resolvedModule?.resolvedFileName;
+            ).resolvedModule;
       // Resolve plugin-local imports against its tsconfig, then resolve approved bundled
       // helpers from the host package tree so external plugins need no installed SDK copy.
       const resolved =
@@ -63,7 +72,15 @@ export function createPluginImportReader(directory: string) {
         (HOST_SHARED_TYPE_MODULES.has(specifier)
           ? resolve(fileURLToPath(import.meta.url))
           : undefined);
-      return resolved ? realpathSync.native(resolved) : undefined;
+      if (!resolved?.resolvedFileName) return undefined;
+      return {
+        filePath: realpathSync.native(resolved.resolvedFileName),
+        isExternalLibraryImport:
+          kind === "type-reference"
+            ? false
+            : (("isExternalLibraryImport" in resolved && resolved.isExternalLibraryImport) ??
+              false),
+      };
     },
     read(file: string): ModuleImport[] {
       const source = ts.createSourceFile(
