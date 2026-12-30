@@ -15,6 +15,7 @@ import {
   readManagedPanes,
   readLiveRuntimes,
   runtimeDirectory,
+  type RuntimeRecord,
 } from "./managed-terminal-records.js";
 import { findExecutableWithoutProbing } from "../executable-resolution/executable-resolution.js";
 import { isTopologyId } from "./terminal-topology-id.js";
@@ -783,7 +784,7 @@ export class TmuxTopology {
 
   // A viewer is disposable; only the exact live private owner retains its source route.
   private async livePaneRuntimes() {
-    const live = new Map<string, Awaited<ReturnType<typeof readLiveRuntimes>>[number]>();
+    const live = new Map<string, RuntimeRecord>();
     for (const runtime of await readLiveRuntimes(readPiProcessIdentity)) {
       const id = runtime.presentation && presentationTerminalId(runtime.presentation);
       const terminal = id && this.paneTerminals.get(id);
