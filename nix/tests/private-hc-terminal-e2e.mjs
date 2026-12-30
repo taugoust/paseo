@@ -1117,19 +1117,27 @@ export default async (pi) => {
     JSON.stringify(afterWorkerClose, null, 2),
   );
   worker = undefined;
+  const rootClosed = changed(env.PASEO_HOME, async () => {
+    let panes;
+    try {
+      panes = (await nativeBackend.snapshot(nativeSocket)).panes;
+    } catch (error) {
+      if (!nativeBackend.isMissingServerError(error, nativeSocket)) throw error;
+      panes = [];
+    }
+    return (
+      !panes.some((pane) => pane.id === rootPane) &&
+      !existsSync(`/proc/${rootRuntime.pid}`) &&
+      panes
+    );
+  });
   await client.archiveAgent(rootAgent.id);
+  const nativeAfter = await rootClosed;
   assert.equal(existsSync(`/proc/${rootRuntime.pid}`), false);
   const archivedRoot = (await client.fetchAgent(rootAgent.id)).agent;
   assert.equal(archivedRoot.status, "closed");
   assert.equal(typeof archivedRoot.archivedAt, "string");
   await waitTerminals((rows) => ids.every((id) => !rows.some((row) => row.id === id)));
-  let nativeAfter;
-  try {
-    nativeAfter = (await nativeBackend.snapshot(nativeSocket)).panes;
-  } catch (error) {
-    if (!nativeBackend.isMissingServerError(error, nativeSocket)) throw error;
-    nativeAfter = [];
-  }
   assert.deepEqual(
     nativeAfter.filter((pane) => nativeIds.includes(pane.id)),
     [],
@@ -1166,7 +1174,7 @@ export default async (pi) => {
     rootAgent: rootAgent.id,
     workerAgent: workerAgent.id,
     job,
-    terminals: ids,
+    terminals: terminals.map(({ id }) => id),
     backgroundWorkspaces: [workerWorkspace, jobWorkspace].map(({ id, background }) => ({
       id,
       background,
