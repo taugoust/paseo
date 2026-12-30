@@ -1,6 +1,7 @@
 import type { PiExtensionCustomMapping } from "../contract.js";
 
 export const NATIVE_SUBAGENTS_PREFIX = "PI_NATIVE_SUBAGENTS_V1:";
+export const HARNESS_SUBAGENTS_PREFIX = "PI_HARNESS_SUBAGENTS_V2:";
 const MAX_MESSAGE_LENGTH = 64 * 1024;
 const MAX_BINDINGS = 128;
 const MAX_ID_LENGTH = 1024;
@@ -13,13 +14,11 @@ const MAX_TASK_LENGTH = 4096;
 const STATUSES = ["running", "completed", "failed", "cancelled", "lost"] as const;
 
 interface Binding {
-  id: string;
   taskId: string;
   childId: string;
   attempt: number;
   runtimeId: string | null;
   sessionFile?: string;
-  hidden?: boolean;
   status: (typeof STATUSES)[number];
   agent: string;
   task?: string;
@@ -97,11 +96,10 @@ function validBindingIdentity(
   );
 }
 
-function validBindingOptions(sessionFile: unknown, hidden: unknown, task: unknown): boolean {
+function validBindingOptions(sessionFile: unknown, task: unknown): boolean {
   return (
     (sessionFile === undefined ||
       (boundedString(sessionFile, MAX_PATH_LENGTH) && sessionFile.startsWith("/"))) &&
-    (hidden === undefined || typeof hidden === "boolean") &&
     (task === undefined || boundedTask(task))
   );
 }
@@ -111,22 +109,19 @@ function parseBinding(entry: unknown, ids: Set<string>): Binding | undefined {
     !isRecord(entry) ||
     !exactKeys(
       entry,
-      ["id", "taskId", "childId", "attempt", "runtimeId", "status", "agent"],
-      ["sessionFile", "task", "hidden"],
+      ["taskId", "childId", "attempt", "runtimeId", "status", "agent"],
+      ["sessionFile", "task"],
     )
   )
     return undefined;
-  const { id, taskId, childId, attempt, runtimeId, sessionFile, status, agent, task, hidden } =
-    entry;
-  if (!validBindingIdentity(id, taskId, childId, attempt, runtimeId, status, agent))
+  const { taskId, childId, attempt, runtimeId, sessionFile, status, agent, task } = entry;
+  if (!validBindingIdentity(taskId, taskId, childId, attempt, runtimeId, status, agent))
     return undefined;
-  if (!validBindingOptions(sessionFile, hidden, task) || ids.has(id as string)) return undefined;
-  ids.add(id as string);
+  if (!validBindingOptions(sessionFile, task) || ids.has(taskId as string)) return undefined;
+  ids.add(taskId as string);
   return {
-    id: id as string,
     taskId: taskId as string,
     childId: childId as string,
-    hidden: hidden === true,
     attempt: attempt as number,
     runtimeId: runtimeId as string | null,
     ...(sessionFile === undefined ? {} : { sessionFile: sessionFile as string }),
@@ -136,19 +131,26 @@ function parseBinding(entry: unknown, ids: Set<string>): Binding | undefined {
   };
 }
 
+function providerStatus(status: Binding["status"]) {
+  if (status === "cancelled") return "canceled" as const;
+  if (status === "lost") return "failed" as const;
+  return status;
+}
+
 function parsePayload(message: string): Binding[] | undefined | null {
-  if (!message.startsWith(NATIVE_SUBAGENTS_PREFIX)) return undefined;
+  const prefix = HARNESS_SUBAGENTS_PREFIX;
+  if (!message.startsWith(prefix)) return undefined;
   if (message.length > MAX_MESSAGE_LENGTH) return null;
   let raw: unknown;
   try {
-    raw = JSON.parse(message.slice(NATIVE_SUBAGENTS_PREFIX.length));
+    raw = JSON.parse(message.slice(prefix.length));
   } catch {
     return null;
   }
   if (
     !isRecord(raw) ||
     !exactKeys(raw, ["version", "bindings"]) ||
-    raw.version !== 1 ||
+    raw.version !== 2 ||
     !Array.isArray(raw.bindings) ||
     raw.bindings.length > MAX_BINDINGS
   )
@@ -163,18 +165,54 @@ function parsePayload(message: string): Binding[] | undefined | null {
   return bindings;
 }
 
-/** Retire legacy bridge descriptors without deleting their retained timelines.
- * New bridges never publish this protocol. Old/reconnecting bridges can only
- * hide existing rows, never register workers or start native session readers.
- */
-export function createNativeSubagentMapper(
-  _alreadyHydratedFiles: Set<string> = new Set(),
-): (message: string) => PiExtensionCustomMapping | undefined {
+/** Map the bridge's task-keyed worker snapshot into the native provider-subagent track. */
+export function createNativeSubagentMapper(): (
+  message: string,
+) => PiExtensionCustomMapping | undefined {
+  const latest = new Map<string, Binding>();
+  const readSessions = new Set<string>();
   return (message) => {
+    if (message.startsWith(NATIVE_SUBAGENTS_PREFIX)) return { subagents: [] };
     const bindings = parsePayload(message);
     if (bindings === undefined) return undefined;
     // A claimed but invalid protocol marker is deliberately swallowed, never shown as user text.
     if (bindings === null) return { subagents: [] };
-    return { subagents: bindings.map(({ id }) => ({ type: "hide", id })) };
+    const current = bindings.filter((binding) => {
+      const previous = latest.get(binding.taskId);
+      if (
+        previous &&
+        (binding.attempt < previous.attempt ||
+          (binding.attempt === previous.attempt &&
+            previous.status !== "running" &&
+            binding.status === "running"))
+      )
+        return false;
+      const unchanged =
+        previous?.attempt === binding.attempt &&
+        previous.status === binding.status &&
+        previous.agent === binding.agent &&
+        previous.task === binding.task &&
+        previous.sessionFile === binding.sessionFile;
+      latest.set(binding.taskId, binding);
+      return !unchanged;
+    });
+    const childSessions = current.flatMap(({ taskId, attempt, sessionFile }) => {
+      if (!sessionFile) return [];
+      const key = JSON.stringify([taskId, attempt, sessionFile]);
+      if (readSessions.has(key)) return [];
+      readSessions.add(key);
+      return [{ id: taskId, file: sessionFile }];
+    });
+    return {
+      subagents: current.map(({ taskId, agent, task, status }) => ({
+        type: "upsert",
+        id: taskId,
+        title: agent,
+        description: task,
+        toolCallId: null,
+        status: providerStatus(status),
+      })),
+      childSessions,
+    };
   };
 }

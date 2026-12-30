@@ -82,6 +82,7 @@ export function selectSubagentsForParent(
   state: SessionStoreSnapshot,
   params: SelectSubagentsParams,
   pendingArchiveIds: ReadonlySet<string>,
+  harnessTaskIds: ReadonlySet<string> = new Set(),
 ): SubagentRow[] {
   const rows: SubagentRow[] = [];
   for (const [serverId, session] of Object.entries(state.sessions)) {
@@ -90,6 +91,7 @@ export function selectSubagentsForParent(
       if (
         agent.archivedAt ||
         agent.background ||
+        harnessTaskIds.has(agent.labels["paseo.harness-task-id"] ?? "") ||
         pendingArchiveIds.has(`${serverId}:${agent.id}`) ||
         parent?.serverId !== params.serverId ||
         parent.agentId !== params.parentAgentId
@@ -113,9 +115,11 @@ export function selectSubagentsForParent(
 export function createSubagentsForParentSelector(
   params: SelectSubagentsParams,
   pendingArchiveIds: ReadonlySet<string>,
+  harnessTaskIds: ReadonlySet<string> = new Set(),
 ): (state: SessionStoreSnapshot) => SubagentRow[] {
   let previousAgents: Array<[string, Map<string, Agent>]> = [];
   let previousRows: SubagentRow[] | null = null;
+  let previousHarnessTaskIds = harnessTaskIds;
 
   return (state) => {
     const agents = Object.entries(state.sessions).map(
@@ -123,6 +127,7 @@ export function createSubagentsForParentSelector(
     );
     if (
       previousRows &&
+      harnessTaskIds === previousHarnessTaskIds &&
       agents.length === previousAgents.length &&
       agents.every(
         ([serverId, map], index) =>
@@ -132,8 +137,9 @@ export function createSubagentsForParentSelector(
       return previousRows;
     }
 
-    const rows = selectSubagentsForParent(state, params, pendingArchiveIds);
+    const rows = selectSubagentsForParent(state, params, pendingArchiveIds, harnessTaskIds);
     previousAgents = agents;
+    previousHarnessTaskIds = harnessTaskIds;
     if (!previousRows || !equal(previousRows, rows)) {
       previousRows = rows;
     }
@@ -186,11 +192,6 @@ export function selectProviderSubagentsForParent(
 export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRow[] {
   const { serverId, parentAgentId } = params;
   const pendingArchiveIds = usePendingArchiveAgentKeys();
-  const selectPaseoRows = useMemo(
-    () => createSubagentsForParentSelector({ serverId, parentAgentId }, pendingArchiveIds),
-    [serverId, parentAgentId, pendingArchiveIds],
-  );
-  const paseoRows = useStoreWithEqualityFn(useSessionStore, selectPaseoRows, equal);
   const supported = useSessionStore(
     (state) => state.sessions[params.serverId]?.serverInfo?.features?.providerSubagents === true,
   );
@@ -203,6 +204,21 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
     (state) => selectProviderSubagentsForParent(state, params, supported, nestingSupported),
     equal,
   );
+  const harnessTaskIds = useMemo(
+    () =>
+      new Set(providerRows.flatMap((row) => (row.id.startsWith("subagent-task-") ? [row.id] : []))),
+    [providerRows],
+  );
+  const selectPaseoRows = useMemo(
+    () =>
+      createSubagentsForParentSelector(
+        { serverId, parentAgentId },
+        pendingArchiveIds,
+        harnessTaskIds,
+      ),
+    [serverId, parentAgentId, pendingArchiveIds, harnessTaskIds],
+  );
+  const paseoRows = useStoreWithEqualityFn(useSessionStore, selectPaseoRows, equal);
   const client = useSessionStore((state) => state.sessions[params.serverId]?.client ?? null);
 
   useEffect(() => {

@@ -74,6 +74,67 @@ function hasCompletedChild(events: AgentStreamEvent[]) {
 }
 
 describe("pi-subagents adapter", () => {
+  test("admits harness workers only by stable task identity, including an unmarked launch and resume", () => {
+    const host = createPiExtensionHost();
+    for (const args of [
+      { agent: "scout", task: "inspect" },
+      { agent: "scout", task: "inspect", acceptance: "report" },
+    ]) {
+      expect(
+        host.mapToolCall({
+          callId: "launch",
+          toolName: "subagent",
+          args,
+          status: "running",
+          result: null,
+        })?.subagents,
+      ).toBeUndefined();
+    }
+    const taskId = `subagent-task-${"a".repeat(24)}`;
+    const snapshot = (attempt: number, status: string, sessionFile: string) =>
+      host.mapRuntimeNotification(
+        "PI_HARNESS_SUBAGENTS_V2:" +
+          JSON.stringify({
+            version: 2,
+            bindings: [
+              {
+                taskId,
+                childId: `subagent-child-${String(attempt).padStart(24, "b")}`,
+                attempt,
+                runtimeId: `runtime-${attempt}`,
+                sessionFile,
+                status,
+                agent: "scout",
+                task: "inspect",
+              },
+            ],
+          }),
+      );
+    for (const [attempt, status, file] of [
+      [1, "running", "/tmp/first.jsonl"],
+      [2, "completed", "/tmp/resumed.jsonl"],
+    ] as const) {
+      const mapped = snapshot(attempt, status, file);
+      expect(mapped?.subagents?.map(({ id }) => id)).toEqual([taskId]);
+      expect(mapped?.childSessions).toEqual([{ id: taskId, file }]);
+    }
+    expect(snapshot(1, "running", "/tmp/first.jsonl")?.subagents).toEqual([]);
+    const replay = snapshot(2, "completed", "/tmp/resumed.jsonl");
+    expect(replay?.subagents).toEqual([]);
+    expect(replay?.childSessions).toEqual([]);
+    expect(
+      host.mapRuntimeNotification('PI_NATIVE_SUBAGENTS_V1:{"version":1,"bindings":[]}')?.subagents,
+    ).toEqual([]);
+    expect(
+      host.mapToolCall({
+        callId: "old::paseo-child::0",
+        toolName: "subagent",
+        args: { agent: "scout", task: "inspect" },
+        status: "running",
+        result: null,
+      })?.subagents,
+    ).toEqual([{ type: "hide", id: "old::paseo-child::0" }]);
+  });
   test("registers a successful resume as a new async attempt without spawn arguments", () => {
     const host = createPiExtensionHost();
     const resumed = host.mapToolCall({
@@ -584,9 +645,7 @@ describe("pi-subagents adapter", () => {
           result: null,
         });
         for (const event of start?.subagents ?? []) await live.apply("parent", "pi", event);
-        expect(await live.list("parent")).toEqual([
-          expect.objectContaining({ id: "refused", status: "running" }),
-        ]);
+        expect(await live.list("parent")).toEqual([]);
         const end = host.mapToolCall({
           callId: "refused",
           toolName: "subagent",

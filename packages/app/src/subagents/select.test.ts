@@ -81,6 +81,33 @@ afterEach(() => {
 });
 
 describe("selectSubagentsForParent", () => {
+  it("deduplicates every labeled task attempt against its canonical provider row without detaching chats", () => {
+    const taskId = `subagent-task-${"a".repeat(24)}`;
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({
+        id: "attempt-one",
+        parentAgentId: "parent",
+        labels: { "paseo.harness-task-id": taskId },
+      }),
+      makeAgent({
+        id: "attempt-two",
+        parentAgentId: "parent",
+        labels: { "paseo.harness-task-id": taskId },
+      }),
+      makeAgent({ id: "independent-child", parentAgentId: "parent" }),
+    ]);
+    const rows = selectSubagentsForParent(
+      useSessionStore.getState(),
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+      new Set([taskId]),
+    );
+    expect(rows.map((row) => row.id)).toEqual(["independent-child"]);
+    expect(useSessionStore.getState().sessions[SERVER_ID]?.agents.has("attempt-one")).toBe(true);
+    expect(useSessionStore.getState().sessions[SERVER_ID]?.agents.has("attempt-two")).toBe(true);
+  });
+
   it("keeps equal child IDs on different hosts qualified to the complete parent address", () => {
     const parentId = "shared-parent";
     const childId = "shared-child";

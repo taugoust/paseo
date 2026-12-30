@@ -23,6 +23,20 @@ export interface SubagentPresentationCall {
   args: unknown;
   result: PiToolResult;
 }
+function isManagedSubagentCall(call: SubagentPresentationCall, args: Record<string, unknown>) {
+  return (
+    /::paseo-child::\d+$/.test(call.callId) ||
+    Object.hasOwn(args, "acceptance") ||
+    Array.isArray(args.tasks) ||
+    Array.isArray(args.chain) ||
+    args.operation === "resume" ||
+    (args.action === "resume" &&
+      (Object.hasOwn(args, "task_id") || Object.hasOwn(args, "taskId"))) ||
+    ("_paseoWorkAgent" in args && args._paseoWorkAgent === true) ||
+    (typeof call.result === "object" && call.result?.details?.tui_subagent === true)
+  );
+}
+
 export function projectSubagentToolPresentation(call: SubagentPresentationCall):
   | { managed: true; detail: ToolCallDetail }
   | {
@@ -32,14 +46,11 @@ export function projectSubagentToolPresentation(call: SubagentPresentationCall):
     }
   | undefined {
   if (call.toolName !== "subagent") return;
-  if (
-    /::paseo-child::\d+$/.test(call.callId) ||
-    (typeof call.args === "object" &&
-      call.args !== null &&
-      "_paseoWorkAgent" in call.args &&
-      call.args._paseoWorkAgent === true) ||
-    (typeof call.result === "object" && call.result?.details?.tui_subagent === true)
-  ) {
+  const rawArgs =
+    typeof call.args === "object" && call.args !== null
+      ? (call.args as Record<string, unknown>)
+      : {};
+  if (isManagedSubagentCall(call, rawArgs)) {
     const { _paseoWorkAgent: _, ...args } = (call.args ?? {}) as Record<string, unknown>;
     return {
       managed: true,
