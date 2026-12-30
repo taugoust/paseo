@@ -1,8 +1,7 @@
 import { stat } from "node:fs/promises";
-import { readPluginManifest } from "./manifest.js";
-import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
+import { readDaemonPluginManifest } from "./manifest.js";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire, isBuiltin } from "node:module";
+import { isBuiltin } from "node:module";
 import path from "node:path";
 import { createPluginImportReader, type PluginImportKind } from "./compiler-imports.js";
 import type { Metafile, OnResolveResult, Plugin } from "esbuild";
@@ -13,57 +12,6 @@ import {
 } from "./plugin-sdk-specifiers.js";
 
 import { loadEsbuild, SERVER_HOST_MODULES } from "./compiler-esbuild.js";
-
-const nodeRequire = createRequire(import.meta.url);
-// Pinned libraries are bundled, never supplied by an installed client host.
-const BUNDLED_SHARED_MODULES: readonly string[] = [
-  "@getpaseo/highlight",
-  "@getpaseo/plugin/shared",
-  "@getpaseo/protocol/generic-tool-presentation",
-  "@getpaseo/protocol/paseo-tool-presentation/index",
-  "@getpaseo/protocol/tool-call-display",
-  "@getpaseo/server/pi-tool-presentation",
-];
-const PI_PRESENTATION_MODULE = "@getpaseo/server/pi-tool-presentation";
-const PI_PRESENTATION_RUNTIME_IMPORTS = new Set([
-  "zod",
-  "@getpaseo/protocol/generic-tool-presentation",
-  "@getpaseo/protocol/tool-name-normalization",
-  "../tool-call-args.js",
-]);
-
-/** Fail closed if bundled presentation gains ambient I/O or dynamic loading. */
-export function piPresentationPurityError(source: string): string | null {
-  const ts = nodeRequire("typescript") as typeof import("typescript");
-  const file = ts.createSourceFile("pi-tool-presentation.ts", source, ts.ScriptTarget.Latest, true);
-  const forbidden = new Set([
-    "process",
-    "global",
-    "globalThis",
-    "require",
-    "module",
-    "exports",
-    "Buffer",
-    "fetch",
-    "WebSocket",
-    "XMLHttpRequest",
-    "Deno",
-    "Bun",
-    "eval",
-    "Function",
-  ]);
-  let error: string | null = null;
-  function visit(node: import("typescript").Node): void {
-    if (error) return;
-    if (ts.isIdentifier(node) && forbidden.has(node.text))
-      error = `Ambient I/O in bundled presentation: ${node.text}`;
-    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
-      error = "Dynamic loading in bundled presentation";
-    else ts.forEachChild(node, visit);
-  }
-  visit(file);
-  return error;
-}
 
 type PluginBuildTarget = "client" | "server";
 
@@ -134,29 +82,6 @@ function findDependencyRoot(
   }
 }
 
-function findLinkedDependencyRoot(
-  importer: string,
-  specifier: string,
-  pluginDirectory: string,
-): string | null {
-  if (specifier.startsWith(".") || path.isAbsolute(specifier)) return null;
-  const expectedName = dependencyName(specifier);
-  for (let directory = path.dirname(importer); ; directory = path.dirname(directory)) {
-    const packageRoot = path.join(directory, "node_modules", ...expectedName.split("/"));
-    const manifestPath = path.join(packageRoot, "package.json");
-    if (existsSync(manifestPath)) {
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { name?: unknown };
-      if (manifest.name === expectedName) {
-        const root = realpathSync.native(packageRoot);
-        if (containsPath(pluginDirectory, root) || containsPath(root, pluginDirectory)) return null;
-        return root;
-      }
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) return null;
-  }
-}
-
 function moduleBoundaryError(
   moduleLocation: PluginModuleLocation | null,
   target: PluginBuildTarget | "shared",
@@ -201,86 +126,14 @@ function lexicalBoundaryError(
   }
 }
 
-export function createRuntimeBoundaryPlugin(
-  target: PluginBuildTarget,
-  pluginDirectory: string,
-): Plugin {
+function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory: string): Plugin {
+  const boundaryResolution = {};
   const linkedDependencyRoots = new Set<string>();
-  const pinned = (specifier: string) => realpathSync.native(nodeRequire.resolve(specifier));
-  const paseoIndex = pinned("@getpaseo/protocol/paseo-tool-presentation/index");
-  const piPresentation = pinned(PI_PRESENTATION_MODULE);
-  const pureRuntimeContracts = new Map<string, ReadonlySet<string>>([
-    [
-      piPresentation,
-      new Set([
-        "./tool-call-mapper.js",
-        "./native-tool-error.js",
-        "./extensions/pi-subagents/presentation.js",
-      ]),
-    ],
-    [
-      realpathSync.native(
-        path.join(path.dirname(piPresentation), "extensions/pi-subagents/presentation.js"),
-      ),
-      new Set(["zod", "../../tool-call-mapper.js"]),
-    ],
-    [
-      realpathSync.native(path.join(path.dirname(piPresentation), "tool-call-mapper.js")),
-      PI_PRESENTATION_RUNTIME_IMPORTS,
-    ],
-    [
-      realpathSync.native(path.join(path.dirname(piPresentation), "../tool-call-args.js")),
-      new Set<string>(),
-    ],
-    [
-      realpathSync.native(path.join(path.dirname(piPresentation), "native-tool-error.js")),
-      new Set(["@getpaseo/protocol/tool-call-display"]),
-    ],
-    [
-      pinned("@getpaseo/protocol/generic-tool-presentation"),
-      new Set(["./subagent-task-summary.js"]),
-    ],
-    [path.resolve(path.dirname(paseoIndex), "../subagent-task-summary.js"), new Set<string>()],
-    [
-      pinned("@getpaseo/protocol/tool-call-display"),
-      new Set([
-        "./paseo-tool-presentation/index.js",
-        "./path-utils.js",
-        "./generic-tool-presentation.js",
-      ]),
-    ],
-    [
-      paseoIndex,
-      new Set([
-        "../tool-name-normalization.js",
-        "./catalog.js",
-        "./summary-text.js",
-        "./agent-message.js",
-        "./detail-sections.js",
-      ]),
-    ],
-    [
-      realpathSync.native(path.join(path.dirname(paseoIndex), "agent-message.js")),
-      new Set(["./summary-text.js"]),
-    ],
-    [
-      realpathSync.native(path.join(path.dirname(paseoIndex), "detail-sections.js")),
-      new Set(["../tool-name-normalization.js", "../generic-tool-presentation.js", "./catalog.js"]),
-    ],
-    ...["catalog.js", "summary-text.js", "../tool-name-normalization.js", "../path-utils.js"].map(
-      (file): [string, ReadonlySet<string>] => [
-        realpathSync.native(path.join(path.dirname(paseoIndex), file)),
-        new Set<string>(),
-      ],
-    ),
-  ]);
   return {
     name: `paseo-plugin-${target}-runtime-boundary`,
     setup(buildContext) {
       const checked = new Set<string>();
-      const loadedFiles = new Map<string, string>();
       const imports = createPluginImportReader(pluginDirectory);
-      buildContext.initialOptions.metafile = true;
       function resolvedBoundaryError(
         resolvedFile: string,
         specifier: string,
@@ -312,17 +165,24 @@ export function createRuntimeBoundaryPlugin(
         kind: PluginImportKind,
         typeOnly: boolean,
       ): Promise<Set<string>> {
-        const declarationImporter = BUNDLED_SHARED_MODULES.includes(specifier)
-          ? nodeRequire.resolve(specifier)
-          : file;
-        const resolvedImport = imports.resolve(specifier, declarationImporter, kind);
+        const declaration = imports.resolve(specifier, file, kind);
         const dependencyFiles = new Set<string>();
-        if (resolvedImport) dependencyFiles.add(resolvedImport);
-        if (typeOnly && !resolvedImport) {
+        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration)))
+          dependencyFiles.add(declaration);
+        if (typeOnly && !declaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
         }
-        // TypeScript source paths catch erased imports. The native esbuild graph supplies
-        // runtime paths, including exports conditions and non-code assets, to onEnd.
+        if (!typeOnly && kind !== "type-reference") {
+          const resolution = await buildContext.resolve(specifier, {
+            importer: file,
+            resolveDir: path.dirname(file),
+            kind,
+          });
+          // esbuild owns missing-runtime errors: erased imports and guarded optional
+          // requires are legal. Inspect every dependency that actually resolves.
+          if (!resolution.errors.length && !resolution.external && resolution.namespace === "file")
+            dependencyFiles.add(realpathSync.native(resolution.path));
+        }
         return dependencyFiles;
       }
       async function checkSourceImports(
@@ -335,23 +195,7 @@ export function createRuntimeBoundaryPlugin(
         const key = `${owner}:${file}`;
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
-        return checkImports(file, owner, pureRuntimeContracts.get(file));
-      }
-      async function checkImports(
-        file: string,
-        owner: PluginBuildTarget | "shared",
-        pureContract: ReadonlySet<string> | undefined,
-      ): Promise<OnResolveResult | null> {
-        const purityError = presentationSourceError(pureContract, file);
-        if (purityError) return { errors: [{ text: purityError }] };
         for (const { specifier, kind, typeOnly } of imports.read(file)) {
-          if (unreviewedPresentationImport(pureContract, specifier, typeOnly)) {
-            return {
-              errors: [
-                { text: `Unreviewed bundled presentation runtime dependency: ${specifier}` },
-              ],
-            };
-          }
           const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
           const error =
             runtimeSpecifierError(specifier, owner, file) ??
@@ -372,51 +216,20 @@ export function createRuntimeBoundaryPlugin(
             continue;
           const dependencyFiles = await resolveImportFiles(file, specifier, kind, typeOnly);
           for (const dependencyFile of dependencyFiles) {
-            const dependencyBoundaryError = resolvedBoundaryError(
-              dependencyFile,
-              specifier,
-              file,
-              owner,
-            );
-            if (dependencyBoundaryError) return dependencyBoundaryError;
+            const boundaryError = resolvedBoundaryError(dependencyFile, specifier, file, owner);
+            if (boundaryError) return boundaryError;
             const dependencyError = await checkSourceImports(dependencyFile, owner);
             if (dependencyError) return dependencyError;
           }
         }
         return null;
       }
-      buildContext.onLoad({ filter: /.*/ }, (args) => {
-        if (args.namespace !== "file") return null;
-        loadedFiles.set(path.resolve(args.path + args.suffix), realpathSync.native(args.path));
-        return checkSourceImports(args.path, target);
-      });
-      // build.resolve creates a fresh resolver and directory cache on every call. Keep
-      // esbuild's native graph walk and validate its canonical edges after bundling instead.
-      buildContext.onEnd((result) => {
-        if (result.errors.length || !result.metafile) return null;
-        // Metafile paths are relative to esbuild's working directory, not the daemon's.
-        const workingDirectory = buildContext.initialOptions.absWorkingDir ?? process.cwd();
-        for (const [file, input] of Object.entries(result.metafile.inputs)) {
-          const importer = loadedFiles.get(path.resolve(workingDirectory, file));
-          if (!importer) continue;
-          const owner = directoryTarget(importer, pluginDirectory) === "shared" ? "shared" : target;
-          for (const dependency of input.imports) {
-            if (dependency.external) continue;
-            const resolvedFile = loadedFiles.get(path.resolve(workingDirectory, dependency.path));
-            if (!resolvedFile) continue;
-            const error = resolvedBoundaryError(
-              resolvedFile,
-              dependency.original ?? dependency.path,
-              importer,
-              owner,
-            );
-            if (error) return error;
-          }
-        }
-        return null;
-      });
-      buildContext.onResolve({ filter: /.*/ }, (args) => {
+      buildContext.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, (args) =>
+        checkSourceImports(args.path, target),
+      );
+      buildContext.onResolve({ filter: /.*/ }, async (args) => {
         if (args.kind === "entry-point") return null;
+        if (args.pluginData === boundaryResolution) return null;
         const importer =
           args.namespace === "file" ? realpathSync.native(args.importer) : args.importer;
         const resolveDir = args.namespace === "file" ? path.dirname(importer) : args.resolveDir;
@@ -425,9 +238,22 @@ export function createRuntimeBoundaryPlugin(
         if (specifierError) return specifierError;
         const lexicalError = lexicalBoundaryError(args.path, resolveDir, pluginDirectory, owner);
         if (lexicalError) return lexicalError;
-        const dependencyRoot = findLinkedDependencyRoot(importer, args.path, pluginDirectory);
-        if (dependencyRoot) linkedDependencyRoots.add(dependencyRoot);
-        return null;
+        const resolution = await buildContext.resolve(args.path, {
+          importer,
+          namespace: args.namespace,
+          resolveDir,
+          kind: args.kind,
+          pluginData: boundaryResolution,
+          with: args.with,
+        });
+        if (
+          resolution.errors.length > 0 ||
+          resolution.external ||
+          resolution.namespace !== "file"
+        ) {
+          return null;
+        }
+        return resolvedBoundaryError(resolution.path, args.path, importer, owner);
       });
     },
   };
@@ -442,26 +268,11 @@ function fixHermesInteropLoopBinding(code: string): string {
   // the final loop binding, so every named import can resolve to the last export.
   // Bind each key in its own closure while keeping host module getters lazy so
   // enumerating a host namespace (such as react-native) never triggers unrelated getters.
-  // esbuild renames the helper's bindings (from2, key2) when plugin code declares the same names.
+  // esbuild suffixes both bindings when plugin globals collide. Match only its helper.
   return code.replace(
-    /get: \(\) => (from\d*)\[(key\d*)\]/g,
-    (_match, from: string, key: string) => `get: ((k) => () => ${from}[k])(${key})`,
+    /^([ \t]+__defProp\d*\(to\d*, (key\d*), \{ get: )\(\) => (from\d*)\[\2\](?=, enumerable:)/m,
+    "$1((k) => () => $3[k])($2)",
   );
-}
-
-function presentationSourceError(
-  contract: ReadonlySet<string> | undefined,
-  file: string,
-): string | null {
-  return contract ? piPresentationPurityError(readFileSync(file, "utf8")) : null;
-}
-
-function unreviewedPresentationImport(
-  contract: ReadonlySet<string> | undefined,
-  specifier: string,
-  typeOnly: boolean,
-): boolean {
-  return !typeOnly && contract !== undefined && !contract.has(specifier);
 }
 
 async function minifyClientBundle(code: string): Promise<string> {
@@ -487,23 +298,16 @@ function runtimeSpecifierError(
 ): OnResolveResult | null {
   let kind: string | null = null;
   if (specifier === "@getpaseo/plugin/client/host") kind = "host-private";
-  // esbuild aliases also match descendants; keep the approved public entry points exact.
-  else if (BUNDLED_SHARED_MODULES.some((module) => specifier.startsWith(`${module}/`)))
-    kind = specifier.startsWith("@getpaseo/plugin/") ? "Unknown SDK" : "Unknown bundled helper";
   else if (
-    /^@(?:getpaseo|paseo)\/plugin(?:\/|$)/.test(specifier) &&
-    !(PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) &&
-    !BUNDLED_SHARED_MODULES.includes(specifier)
+    (specifier === "@getpaseo/plugin" ||
+      specifier.startsWith("@getpaseo/plugin/") ||
+      specifier === "@paseo/plugin" ||
+      specifier.startsWith("@paseo/plugin/")) &&
+    !(PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier)
   )
     kind = "Unknown SDK";
   else if (target !== "server" && isNodeSpecifier(specifier)) kind = "Node";
   else if (target !== "server" && isPluginServerOnlySdkSpecifier(specifier)) kind = "server-only";
-  else if (
-    target !== "server" &&
-    /^@(?:getpaseo|paseo)\/server(?:\/|$)/.test(specifier) &&
-    !BUNDLED_SHARED_MODULES.includes(specifier)
-  )
-    kind = "server-private";
   else if (
     target !== "client" &&
     (isPluginClientOnlySdkSpecifier(specifier) ||
@@ -576,10 +380,6 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
     // `exports` would not resolve. Read the same fields as esbuild's browser platform
     // minus `browser`, since the bundle also runs in React Native.
     mainFields: target === "client" ? ["module", "main"] : undefined,
-    // Bundle the approved pinned implementations so older client hosts need no new runtime module.
-    alias: Object.fromEntries(
-      BUNDLED_SHARED_MODULES.map((specifier) => [specifier, nodeRequire.resolve(specifier)]),
-    ),
     // Metro lowers async syntax before Hermes sees app code. Plugin client bundles bypass Metro,
     // so apply the same compatibility transform before the app evaluates them from source.
     supported: target === "client" ? { "async-await": false } : undefined,
@@ -601,22 +401,11 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
     write: false,
   });
   checkSharedDependencies(result.metafile.inputs, pluginDirectory);
-  let output = result.outputFiles[0]?.text;
+  const output = result.outputFiles[0]?.text;
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
   const hermesSafe = fixHermesInteropLoopBinding(output);
   let prepared = hermesSafe;
-  if (target === "client") {
-    const { transformSync } = nodeRequire("@babel/core");
-    const classes = nodeRequire("@babel/plugin-transform-classes");
-    const transformed = transformSync(hermesSafe, {
-      babelrc: false,
-      configFile: false,
-      plugins: [classes],
-      sourceType: "script",
-    });
-    if (!transformed?.code) throw new Error("Hermes class lowering produced no output");
-    prepared = await minifyClientBundle(transformed.code);
-  }
+  if (target === "client") prepared = await minifyClientBundle(hermesSafe);
   return wrapCommonJsBundle(prepared);
 }
 
@@ -674,11 +463,7 @@ export async function compileDirectoryPlugin(
   version: string,
   builtinId?: string,
 ) {
-  const manifest = await readPluginManifest(directory);
-  if (builtinId !== undefined && manifest.id !== builtinId) {
-    throw new Error(`Built-in plugin ${builtinId} has manifest ID ${manifest.id}`);
-  }
-  assertPluginCompatibility({ ...manifest, version, runtime: "daemon" });
+  const manifest = await readDaemonPluginManifest({ directory, version, builtinId });
   const bundles = await compilePlugin(await resolveEntryPaths(directory));
   return { ...bundles, manifest };
 }

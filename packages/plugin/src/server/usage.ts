@@ -78,8 +78,6 @@ export interface UsageAccount {
   label?: string;
   /** Harness owning this login, e.g. Codex, OpenCode, Pi or OMP. */
   harness?: string;
-  /** Keep this session-scoped account out of the global account list. */
-  sessionOnly?: boolean;
   /** Provider ID associated with this login, used as a hint for default visibility. */
   provider?: string;
   /** Store locator, opaque to the daemon. */
