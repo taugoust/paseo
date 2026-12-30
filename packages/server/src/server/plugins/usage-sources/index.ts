@@ -60,6 +60,8 @@ interface KnownReport {
   label?: string;
   /** The providers running on this account, as host discovery last saw them. */
   providerInstances?: ProviderInstanceRef[];
+  /** Keep a session-only account out of global usage listings. */
+  sessionOnly?: boolean;
 }
 
 interface AgentScopeReports {
@@ -91,6 +93,7 @@ const DiscoveredAccountSchema = z.object({
   label: z.string().optional(),
   harness: z.string().min(1).optional(),
   provider: z.string().min(1).optional(),
+  sessionOnly: z.boolean().optional(),
   input: z.json(),
   report: UsageReportSchema.optional(),
 });
@@ -410,7 +413,7 @@ export class UsageSourceRegistry {
         kind: "session",
         provider: session.provider,
         model: session.model,
-        env: session.env,
+        env: { ...session.env, PASEO_AGENT_ID: agentId },
         launch: session.launch,
         offline: true,
       },
@@ -582,14 +585,14 @@ export class UsageSourceRegistry {
     return this.listHostReports(options, checkProvider);
   }
 
-  private fetchReportEntries(
+  private async fetchReportEntries(
     ids: readonly string[],
     reports: ReadonlyMap<string, KnownReport>,
     options: ListUsageReportsOptions,
     checkProvider: ((provider: string) => Promise<boolean>) | undefined,
     discoveredReports?: ReadonlyMap<string, UsageReport>,
   ): Promise<UsageReportEntry[]> {
-    return Promise.all(
+    const entries = await Promise.all(
       ids.flatMap((id) => {
         const known = reports.get(id);
         if (!known) return [];
@@ -603,12 +606,22 @@ export class UsageSourceRegistry {
             const presented = this.present(entry, known);
             const stamped =
               defaultEnabled === false ? { ...presented, defaultEnabled: false } : presented;
-            options.onReport?.(stamped);
+            if (options.agentId === undefined) options.onReport?.(stamped);
             return stamped;
           }),
         ];
       }),
     );
+    if (options.agentId !== undefined) {
+      entries.sort(
+        (a, b) =>
+          a.sourceLabel.localeCompare(b.sourceLabel, "en") ||
+          (a.account.label ?? "").localeCompare(b.account.label ?? "", "en") ||
+          a.id.localeCompare(b.id, "en"),
+      );
+      for (const entry of entries) options.onReport?.(entry);
+    }
+    return entries;
   }
 
   private async listAgentReports(
@@ -633,7 +646,7 @@ export class UsageSourceRegistry {
             kind: "session",
             provider: session.provider,
             model: session.model,
-            env: session.env,
+            env: { ...session.env, PASEO_AGENT_ID: agentId },
             launch: session.launch,
           },
           forceRefresh: options.forceRefresh,
@@ -734,7 +747,7 @@ export class UsageSourceRegistry {
               kind: "session",
               provider: session.provider,
               model: session.model,
-              env: session.env,
+              env: { ...session.env, PASEO_AGENT_ID: agentId },
               launch: session.launch,
             },
             forceRefresh: options.forceRefresh,
@@ -1182,7 +1195,7 @@ export class UsageSourceRegistry {
       mergeReports({
         into: this.known,
         reports: [...reports].filter(
-          ([, report]) => this.sources.get(report.source.id) === report.source,
+          ([, report]) => !report.sessionOnly && this.sources.get(report.source.id) === report.source,
         ),
       });
     }
@@ -1365,7 +1378,13 @@ export class UsageSourceRegistry {
         if (known) {
           if (!known.logins.some((existing) => sameLogin(existing, login)))
             known.logins.push(login);
-        } else reports.set(id, { source, logins: [login], label: account.label });
+        } else
+          reports.set(id, {
+            source,
+            logins: [login],
+            label: account.label,
+            sessionOnly: account.sessionOnly,
+          });
       }
     } catch (error) {
       this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");

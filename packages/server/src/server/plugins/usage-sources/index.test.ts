@@ -2323,6 +2323,34 @@ test("target discovery shares the deadline and continues warming after a timeout
   ]);
 });
 
+test("agent usage keeps session identity and orders streamed reports deterministically", async () => {
+  const sessions = new Map([
+    ["agent", { provider: "pi", env: { HOME: "/agent" }, sessionKey: "session-1" }],
+  ]);
+  const registry = new UsageSourceRegistry(undefined, undefined, undefined, {
+    hasAgent: (id) => sessions.has(id),
+    usageSession: (id) => sessions.get(id) ?? null,
+  });
+  let agentId: string | undefined;
+  registry.register({
+    id: "pi",
+    label: "Pi",
+    discover: async (scope) => {
+      if (scope.kind === "session") agentId = scope.env.PASEO_AGENT_ID;
+      return [
+        { key: "z-account", label: "Zulu", input: {}, sessionOnly: true },
+        { key: "a-account", label: "Alpha", input: {} },
+      ];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const streamed: string[] = [];
+  const entries = await registry.listReports({ agentId: "agent", onReport: (entry) => streamed.push(entry.id) });
+  expect(agentId).toBe("agent");
+  expect(streamed).toEqual(["pi:a-account", "pi:z-account"]);
+  expect(entries.map((entry) => entry.id)).toEqual(streamed);
+});
+
 test("target reads reuse host account usage and keep target accounts out of the host list", async () => {
   let fetches = 0;
   const registry = new UsageSourceRegistry();
