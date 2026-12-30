@@ -5,7 +5,11 @@ import { isLikelyExternalToolName } from "@getpaseo/protocol/tool-name-normaliza
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
-import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
+import {
+  isAssistantStreamInterruption,
+  projectTimelineRows,
+  type ProjectedTimelineRow,
+} from "./timeline-projection.js";
 import type { TimelineHead, TimelineWalkBackOptions } from "./timeline/index.js";
 
 const DEFAULT_MAX_ITEMS = 0;
@@ -22,6 +26,7 @@ const FORK_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
 ];
 
 interface ActivityCuratorOptions {
+  includeErrorNotifications?: boolean;
   maxItems?: number;
   labelAssistantMessages?: boolean;
   includeKinds?: readonly AgentTimelineItem["type"][];
@@ -99,7 +104,28 @@ export function projectAgentActivityItems(
   return projectTimelineRows({ rows, mode: "projected" }).map((entry) => entry.item);
 }
 
+/** Counts transcript entries settled by each older page in a newest-first walk. */
+export function createSettledActivityCounter(): (olderItems: AgentTimelineItem[]) => number {
+  let open: AgentTimelineItem[] = [];
+  let settled = 0;
+  return (olderItems) => {
+    const projected = projectAgentActivityItems(olderItems.concat(open));
+    const oldest = projected.findIndex((item) => !isAssistantStreamInterruption(item));
+    const type = projected[oldest]?.type;
+    open =
+      type === "assistant_message" || type === "reasoning" ? projected.slice(0, oldest + 1) : [];
+    settled += projected.length - open.length;
+    return settled;
+  };
+}
+
 function shouldIncludeItem(item: AgentTimelineItem, options?: ActivityCuratorOptions): boolean {
+  if (
+    item.type === "notification" &&
+    (!options?.includeErrorNotifications || item.level !== "error")
+  ) {
+    return false;
+  }
   if (!options?.includeKinds) {
     return true;
   }
@@ -192,6 +218,7 @@ export function curateProjectedActivityEntries(
           entries.push(activityEntry(text));
         }
         break;
+      case "notification":
       case "error":
         entries.push(activityEntry(`[Error] ${item.message}`));
         break;
@@ -258,7 +285,7 @@ export function normalizeAgentActivityLimit(limit: number | undefined): number {
 
 function formatActivityEntries(entries: readonly ActivityEntry[]): string {
   return entries.length > 0
-    ? entries.map((entry) => entry.text).join("\\n")
+    ? entries.map((entry) => entry.text).join("\n")
     : "No activity to display.";
 }
 
@@ -302,7 +329,7 @@ export function formatRecentAgentActivity(input: {
   });
   return {
     ...(exactTotal !== undefined ? { updateCount: exactTotal } : {}),
-    content: `${countHeader}\\n\\n${formatActivityEntries(curateProjectedActivityEntries(input.items))}`,
+    content: `${countHeader}\n\n${formatActivityEntries(curateProjectedActivityEntries(input.items))}`,
   };
 }
 
