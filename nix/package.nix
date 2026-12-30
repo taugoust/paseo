@@ -138,7 +138,7 @@ buildNpmPackage rec {
     while IFS= read -r path; do
       [ -z "$path" ] && continue
       target="$out/lib/paseo/$path"
-      if [ -d "$path" ]; then
+      if [ -d "$path" ] && [ ! -L "$path" ]; then
         mkdir -p "$target"
         cp -a "$path/." "$target/"
       else
@@ -166,6 +166,7 @@ buildNpmPackage rec {
       ${procpsPath}
 
     mkdir -p "$out/lib/paseo/node_modules/@taugoust"
+    rm -rf "$out/lib/paseo/node_modules/@taugoust/pi-terminal"
     ln -sfn ${piTerminal} "$out/lib/paseo/node_modules/@taugoust/pi-terminal"
     bash nix/scripts/install-extras.sh "$out/lib/paseo"
 
