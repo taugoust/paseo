@@ -1,4 +1,4 @@
-import { isLanguageSupported } from "./parsers.js";
+import { isLanguageSupported } from "./languages.js";
 import type { HighlightToken } from "./types.js";
 import { tokenizeToLines } from "./highlight-cache.js";
 
