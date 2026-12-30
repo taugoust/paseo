@@ -190,6 +190,9 @@ export async function setup() {
   const modules = {
     ...(await import(`${src}agent-manager.ts`)),
     ...(await import(`${src}agent-storage.ts`)),
+    ...(await import(
+      new URL("../../../packages/server/src/server/database/index.ts", import.meta.url),
+    )),
     ...(await import(`${src}lifecycle-command.ts`)),
     ...(await import(`${src}providers/pi/agent.ts`)),
     ...(await import(`${src}providers/pi/cli-runtime.ts`)),
@@ -222,6 +225,7 @@ class Replay {
     this.replacement = null;
     this.gate = deferred();
     this.admitted = false;
+    this.holdSwitchClose = false;
     // Model request -> index of the real request of that kind.
     this.requestIndex = new Map();
     this.seen = { prompt: 0, clear_queue: 0, abort: 0 };
@@ -260,7 +264,15 @@ class Replay {
         return child;
       },
     });
-    this.storage = new modules.AgentStorage(join(this.dir, "agents"), logger);
+    this.database = modules.openDaemonDatabase({
+      path: join(this.dir, "paseo.db"),
+      modules: [modules.agentStorageSchema],
+      logger,
+    });
+    this.storage = new modules.AgentStorage(join(this.dir, "agents"), logger, {
+      database: this.database,
+    });
+    await this.storage.initialize();
     this.manager = new modules.AgentManager({
       clients: {
         // The availability check runs `<command> --version`. Node answers it at once, and no
@@ -280,6 +292,14 @@ class Replay {
     });
     this.agentId = agent.id;
     this.session = this.manager.getAgent(agent.id).session;
+    const closeSession = this.session.close.bind(this.session);
+    this.session.close = async (...args) => {
+      if (this.holdSwitchClose) {
+        this.admitted = true;
+        await this.gate.promise;
+      }
+      return closeSession(...args);
+    };
     if (process.env.PI_DIFF_DEBUG) console.log("createAgent", Date.now() - started, "ms");
     this.session.subscribe((event) => {
       if (TERMS[event.type]) this.terms.push({ turnId: event.turnId, term: TERMS[event.type] });
@@ -289,7 +309,7 @@ class Replay {
 
   async stop() {
     this.gate.resolve();
-    // The manager may still write an agent record while the directory goes away.
+    this.database.close();
     try {
       rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch (error) {
@@ -439,21 +459,19 @@ class Replay {
   }
 
   async switchStart() {
+    this.holdSwitchClose = true;
     this.switching = track(
       this.manager.switchAgentProvider(this.agentId, {
         toProvider: "codex",
         prompt: "continue",
         messageId: "switch-1",
-        admitFirstTurn: async () => {
-          this.admitted = true;
-          await this.gate.promise;
-        },
       }),
     );
     await until(() => this.admitted || this.switching.state !== "pending");
   }
 
   async switchFinish() {
+    this.holdSwitchClose = false;
     this.gate.resolve();
     await until(() => this.switching.state !== "pending");
   }
@@ -592,9 +610,10 @@ class Replay {
     }
     check("retired", after.pi.retired, this.child.signals.includes("SIGKILL"));
     const inFlight = after.mgr.active !== "NoSlot" || after.mgr.switching === "SwReserved";
-    const realInFlight = this.manager.getAgent(this.agentId)
-      ? this.manager.hasInFlightRun(this.agentId)
-      : false;
+    const realInFlight =
+      (this.manager.getAgent(this.agentId)
+        ? this.manager.hasInFlightRun(this.agentId)
+        : false) || this.switching?.state === "pending";
     check("in-flight", inFlight, realInFlight);
     if (this.manager.getAgent(this.agentId) && after.mgr.active !== "NoSlot")
       check("interrupt", interruptKey(after), this.realInterrupt());
