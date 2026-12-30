@@ -1232,16 +1232,9 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
-  test("advertises current features in initial server_info", async () => {
-    const server = createServer();
-    const socket = new MockSocket();
-
-    const serverInfo = await attachRelayAndHello({
-      server,
-      socket,
-      clientId: "cid-stable-project-identity",
-    });
-
+  function expectCoreServerFeatures(
+    serverInfo: NonNullable<Awaited<ReturnType<typeof attachRelayAndHello>>>,
+  ) {
     expect(serverInfo.features?.stableProjectIdentity).toBe(true);
     expect(serverInfo.features?.canonicalSubmittedPrompts).toBe(true);
     expect(serverInfo.features?.providersSnapshotCwd).toBe(true);
@@ -1252,6 +1245,11 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.pushNotificationPreferences).toBe(true);
     expect(serverInfo.features?.pushNotificationHidePreviews).toBe(true);
     expect(serverInfo.features?.workspaceMarkUnread).toBe(true);
+  }
+
+  function expectTerminalServerFeatures(
+    serverInfo: NonNullable<Awaited<ReturnType<typeof attachRelayAndHello>>>,
+  ) {
     expect(serverInfo.features?.terminalTopology).toBe(false);
     expect(serverInfo.features?.["terminal-input-mode-replay"]).toBe(true);
     expect(serverInfo.features?.["terminal-size-ownership"]).toBe(true);
@@ -1262,6 +1260,20 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.providerOrder).toBe(true);
     expect(serverInfo.features?.terminalCreateWithId).toBe(true);
     expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
+  }
+
+  test("advertises current features in initial server_info", async () => {
+    const server = createServer();
+    const socket = new MockSocket();
+
+    const serverInfo = await attachRelayAndHello({
+      server,
+      socket,
+      clientId: "cid-stable-project-identity",
+    });
+
+    expectCoreServerFeatures(serverInfo);
+    expectTerminalServerFeatures(serverInfo);
     expect(serverInfo.permissions).toEqual(DAEMON_PERMISSIONS);
     await server.close();
   });
