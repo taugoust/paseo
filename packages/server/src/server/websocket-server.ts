@@ -1,3 +1,4 @@
+import { isManagedPiChild } from "./pi-child-notifications.js";
 import {
   FrameTransport,
   FrameTransportProtocolError,
@@ -5702,6 +5703,11 @@ export class VoiceAssistantWebSocketServer {
         },
       };
     });
+
+    if (await isManagedPiChild(agent)) {
+      for (const client of clients) client.deliver(false);
+      return;
+    }
 
     const { pushed } = await this.notifications.notify({
       event,
