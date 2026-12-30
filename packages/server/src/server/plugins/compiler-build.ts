@@ -260,9 +260,14 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           ]),
         ],
         [
+          realpathSync.native(path.join(path.dirname(paseoPresentation), "../provider-model.js")),
+          new Set<string>(),
+        ],
+        [
           paseoPresentation,
           new Set([
             "../tool-name-normalization.js",
+            "../provider-model.js",
             "./catalog.js",
             "./summary-text.js",
             "./agent-message.js",
@@ -324,8 +329,9 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
       ): Promise<Set<string>> {
         const declaration = imports.resolve(specifier, file, kind);
         const dependencyFiles = new Set<string>();
-        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration)))
-          dependencyFiles.add(declaration);
+        // Check TypeScript's physical resolution even when esbuild erases the import
+        // (for example, an import used only in a type position through a tsconfig path).
+        if (declaration) dependencyFiles.add(declaration);
         if (typeOnly && !declaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
         }

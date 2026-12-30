@@ -1,6 +1,6 @@
 import { execFile, fork, type ForkOptions } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { runInNewContext } from "node:vm";
+import { runInNewContext, runInThisContext } from "node:vm";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -275,7 +275,7 @@ export default function contribute() {
     const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
     expect(clientBundle).not.toBeNull();
     const externalModules: string[] = [];
-    const bundle = runInNewContext(clientBundle!) as (
+    const bundle = runInThisContext(clientBundle!) as (
       requireModule: (specifier: string) => never,
     ) => { default: () => { sourceKeyword: boolean; diffKeyword: boolean } };
     const compiledPlugin = bundle((specifier) => {
@@ -1435,9 +1435,11 @@ it("preserves filesystem error metadata for a missing entry", async () => {
 it("forks the compiler worker with windowsHide enabled", async () => {
   const entries = await createSplitPlugin();
   const observedOptions: Array<ForkOptions | undefined> = [];
-  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
-    observedOptions.push(options);
-    return fork(modulePath, args, options);
+  const isolatedCompiler = new PluginCompiler({
+    forkWorker: (modulePath, args, options) => {
+      observedOptions.push(options);
+      return fork(modulePath, args, options);
+    },
   });
 
   const { clientBundle } = await isolatedCompiler.run({
