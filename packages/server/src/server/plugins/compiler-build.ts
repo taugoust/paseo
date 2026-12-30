@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { readDaemonPluginManifest } from "./manifest.js";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { isBuiltin } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
 import { createPluginImportReader, type PluginImportKind } from "./compiler-imports.js";
 import type { Metafile, OnResolveResult, Plugin } from "esbuild";
@@ -12,6 +12,44 @@ import {
 } from "./plugin-sdk-specifiers.js";
 
 import { loadEsbuild, SERVER_HOST_MODULES } from "./compiler-esbuild.js";
+
+const nodeRequire = createRequire(import.meta.url);
+const BUNDLED_SHARED_MODULES = [
+  "@getpaseo/highlight",
+  "@getpaseo/plugin/shared",
+  "@getpaseo/protocol/generic-tool-presentation",
+  "@getpaseo/protocol/paseo-tool-presentation/index",
+  "@getpaseo/protocol/tool-call-display",
+  "@getpaseo/server/pi-tool-presentation",
+] as const;
+const PI_PRESENTATION_MODULE = "@getpaseo/server/pi-tool-presentation";
+const PI_PRESENTATION_RUNTIME_IMPORTS = new Set([
+  "zod",
+  "@getpaseo/protocol/generic-tool-presentation",
+  "@getpaseo/protocol/tool-name-normalization",
+  "../tool-call-args.js",
+]);
+
+/** Fail closed if bundled presentation gains ambient I/O or dynamic loading. */
+export function piPresentationPurityError(source: string): string | null {
+  const ts = nodeRequire("typescript") as typeof import("typescript");
+  const file = ts.createSourceFile("pi-tool-presentation.ts", source, ts.ScriptTarget.Latest, true);
+  const forbidden = new Set([
+    "process", "global", "globalThis", "require", "module", "exports", "Buffer", "fetch",
+    "WebSocket", "XMLHttpRequest", "Deno", "Bun", "eval", "Function",
+  ]);
+  let error: string | null = null;
+  function visit(node: import("typescript").Node): void {
+    if (error) return;
+    if (ts.isIdentifier(node) && forbidden.has(node.text))
+      error = `Ambient I/O in bundled presentation: ${node.text}`;
+    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
+      error = "Dynamic loading in bundled presentation";
+    else ts.forEachChild(node, visit);
+  }
+  visit(file);
+  return error;
+}
 
 type PluginBuildTarget = "client" | "server";
 
@@ -134,6 +172,42 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
     setup(buildContext) {
       const checked = new Set<string>();
       const imports = createPluginImportReader(pluginDirectory);
+      const presentation = realpathSync.native(nodeRequire.resolve(PI_PRESENTATION_MODULE));
+      const presentationRoot = path.dirname(presentation);
+      const paseoPresentation = realpathSync.native(
+        nodeRequire.resolve("@getpaseo/protocol/paseo-tool-presentation/index"),
+      );
+      const genericPresentation = realpathSync.native(
+        nodeRequire.resolve("@getpaseo/protocol/generic-tool-presentation"),
+      );
+      const toolCallDisplay = realpathSync.native(
+        nodeRequire.resolve("@getpaseo/protocol/tool-call-display"),
+      );
+      const pureRuntimeContracts = new Map<string, ReadonlySet<string>>([
+        [presentation, new Set(["./tool-call-mapper.js", "./native-tool-error.js", "./extensions/pi-subagents/presentation.js"])],
+        [realpathSync.native(path.join(presentationRoot, "tool-call-mapper.js")), PI_PRESENTATION_RUNTIME_IMPORTS],
+        [realpathSync.native(path.join(presentationRoot, "native-tool-error.js")), new Set(["@getpaseo/protocol/tool-call-display"])],
+        [realpathSync.native(path.join(presentationRoot, "extensions/pi-subagents/presentation.js")), new Set(["zod", "../../tool-call-mapper.js"])],
+        [realpathSync.native(path.join(presentationRoot, "../tool-call-args.js")), new Set<string>()],
+        [genericPresentation, new Set(["./subagent-task-summary.js"])],
+        [realpathSync.native(path.join(path.dirname(genericPresentation), "subagent-task-summary.js")), new Set<string>()],
+        [toolCallDisplay, new Set(["./paseo-tool-presentation/index.js", "./path-utils.js", "./generic-tool-presentation.js"])],
+        ...["../tool-name-normalization.js", "./path-utils.js"].map(
+          (file): [string, ReadonlySet<string>] => [
+            realpathSync.native(path.join(path.dirname(paseoPresentation), file)),
+            new Set<string>(),
+          ],
+        ),
+        [paseoPresentation, new Set(["../tool-name-normalization.js", "./catalog.js", "./summary-text.js", "./agent-message.js", "./detail-sections.js"])],
+        [realpathSync.native(path.join(path.dirname(paseoPresentation), "agent-message.js")), new Set(["./summary-text.js"])],
+        [realpathSync.native(path.join(path.dirname(paseoPresentation), "detail-sections.js")), new Set(["../tool-name-normalization.js", "../generic-tool-presentation.js", "./catalog.js"])],
+        ...["catalog.js", "summary-text.js", "../tool-name-normalization.js", "../path-utils.js"].map(
+          (file): [string, ReadonlySet<string>] => [
+            realpathSync.native(path.join(path.dirname(paseoPresentation), file)),
+            new Set<string>(),
+          ],
+        ),
+      ]);
       function resolvedBoundaryError(
         resolvedFile: string,
         specifier: string,
@@ -195,7 +269,17 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         const key = `${owner}:${file}`;
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
+        const pureContract = pureRuntimeContracts.get(file);
+        if (pureContract) {
+          const purityError = piPresentationPurityError(readFileSync(file, "utf8"));
+          if (purityError) return { errors: [{ text: purityError }] };
+        }
         for (const { specifier, kind, typeOnly } of imports.read(file)) {
+          if (!typeOnly && pureContract && !pureContract.has(specifier)) {
+            return {
+              errors: [{ text: `Unreviewed bundled presentation runtime dependency: ${specifier}` }],
+            };
+          }
           const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
           const error =
             runtimeSpecifierError(specifier, owner, file) ??
@@ -298,15 +382,21 @@ function runtimeSpecifierError(
 ): OnResolveResult | null {
   let kind: string | null = null;
   if (specifier === "@getpaseo/plugin/client/host") kind = "host-private";
+  else if (BUNDLED_SHARED_MODULES.some((module) => specifier.startsWith(`${module}/`)))
+    kind = specifier.startsWith("@getpaseo/plugin/") ? "Unknown SDK" : "Unknown bundled helper";
   else if (
-    (specifier === "@getpaseo/plugin" ||
-      specifier.startsWith("@getpaseo/plugin/") ||
-      specifier === "@paseo/plugin" ||
-      specifier.startsWith("@paseo/plugin/")) &&
-    !(PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier)
+    /^@(?:getpaseo|paseo)\/plugin(?:\/|$)/.test(specifier) &&
+    !(PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) &&
+    !BUNDLED_SHARED_MODULES.includes(specifier as (typeof BUNDLED_SHARED_MODULES)[number])
   )
     kind = "Unknown SDK";
   else if (target !== "server" && isNodeSpecifier(specifier)) kind = "Node";
+  else if (
+    target !== "server" &&
+    /^@(?:getpaseo|paseo)\/server(?:\/|$)/.test(specifier) &&
+    !BUNDLED_SHARED_MODULES.includes(specifier as (typeof BUNDLED_SHARED_MODULES)[number])
+  )
+    kind = "server-private";
   else if (target !== "server" && isPluginServerOnlySdkSpecifier(specifier)) kind = "server-only";
   else if (
     target !== "client" &&
@@ -380,6 +470,10 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
     // `exports` would not resolve. Read the same fields as esbuild's browser platform
     // minus `browser`, since the bundle also runs in React Native.
     mainFields: target === "client" ? ["module", "main"] : undefined,
+    // Bundle approved pinned pure implementations so existing clients need no runtime SDK update.
+    alias: Object.fromEntries(
+      BUNDLED_SHARED_MODULES.map((specifier) => [specifier, nodeRequire.resolve(specifier)]),
+    ),
     // Metro lowers async syntax before Hermes sees app code. Plugin client bundles bypass Metro,
     // so apply the same compatibility transform before the app evaluates them from source.
     supported: target === "client" ? { "async-await": false } : undefined,
@@ -405,7 +499,23 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
   const hermesSafe = fixHermesInteropLoopBinding(output);
   let prepared = hermesSafe;
-  if (target === "client") prepared = await minifyClientBundle(hermesSafe);
+  if (target === "client") {
+    const { transformSync } = nodeRequire("@babel/core") as {
+      transformSync(
+        code: string,
+        options: Record<string, unknown>,
+      ): { code?: string } | null;
+    };
+    const classes = nodeRequire("@babel/plugin-transform-classes");
+    const transformed = transformSync(hermesSafe, {
+      babelrc: false,
+      configFile: false,
+      plugins: [classes],
+      sourceType: "script",
+    });
+    if (!transformed?.code) throw new Error("Hermes class lowering produced no output");
+    prepared = await minifyClientBundle(transformed.code);
+  }
   return wrapCommonJsBundle(prepared);
 }
 
