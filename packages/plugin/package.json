@@ -24,6 +24,11 @@
       "source": "./src/server/index.ts",
       "default": "./dist/server/index.js"
     },
+    "./shared": {
+      "types": "./dist/shared/index.d.ts",
+      "source": "./src/shared/index.ts",
+      "default": "./dist/shared/index.js"
+    },
     "./server/provider": {
       "types": "./dist/server/provider.d.ts",
       "source": "./src/server/provider.ts",

@@ -10,6 +10,7 @@ const sourceDirectory = path.dirname(fileURLToPath(import.meta.url));
 const entries = {
   ".": "shared",
   "./server": "server",
+  "./shared": "shared",
   "./server/provider": "server",
   "./server/usage": "server",
   "./server/authentication": "server",

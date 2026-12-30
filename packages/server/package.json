@@ -88,6 +88,11 @@
       "types": "./dist/server/server/agent/agent-response-loop.d.ts",
       "source": "./src/server/agent/agent-response-loop.ts",
       "default": "./dist/server/server/agent/agent-response-loop.js"
+    },
+    "./pi-tool-presentation": {
+      "types": "./dist/server/server/agent/providers/pi/tool-presentation.d.ts",
+      "source": "./src/server/agent/providers/pi/tool-presentation.ts",
+      "default": "./dist/server/server/agent/providers/pi/tool-presentation.js"
     }
   },
   "publishConfig": {
