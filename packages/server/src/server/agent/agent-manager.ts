@@ -999,6 +999,8 @@ type ActiveTurnTerminalDisposition = "closed_current" | "stale" | "untracked";
 interface TurnOutcome {
   type: TurnTerminalEvent["type"];
   turnId?: string;
+  autonomous?: boolean;
+  silent?: boolean;
 }
 
 /**
@@ -9124,7 +9126,13 @@ export class AgentManager {
     }
     if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
       // Publish autonomous readiness only after the tracked run has settled.
-      this.emitState(agent, { outcome });
+      this.emitState(agent, {
+        outcome: {
+          ...outcome,
+          ...(event.type === "turn_canceled" ? { autonomous: true } : {}),
+          ...("silent" in event && event.silent === true ? { silent: true } : {}),
+        },
+      });
     }
     return false;
   }
@@ -10132,7 +10140,10 @@ export class AgentManager {
     }
 
     const finished =
-      previousStatus === "running" && currentStatus === "idle" && outcome?.type !== "turn_canceled";
+      previousStatus === "running" &&
+      currentStatus === "idle" &&
+      (outcome?.type !== "turn_canceled" ||
+        (outcome.autonomous === true && outcome.silent === true));
     if (agent.attention.requiresAttention) {
       // The unread finish stays the same; the notifier knows whether the user was told about it.
       if (finished && agent.attention.attentionReason === "finished") {
