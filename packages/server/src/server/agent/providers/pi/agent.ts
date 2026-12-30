@@ -2787,6 +2787,7 @@ export class PiRpcAgentSession implements AgentSession {
     event: Extract<PiRuntimeEvent, { type: "extension_ui_request" }>,
     message: string,
   ): void {
+    // COMPAT(nativeSubagentsV1): remove after 2027-03-31 with the V1 prefix.
     if (message.startsWith(NATIVE_SUBAGENTS_PREFIX) || message.startsWith(HARNESS_SUBAGENTS_PREFIX))
       return;
     const extensionMapping = this.extensionHost.mapRuntimeNotification(message);
@@ -2842,6 +2843,7 @@ export class PiRpcAgentSession implements AgentSession {
     }
     if (message.startsWith("PI_BACKGROUND_WORK_V1:")) return true;
     if (event.method === "paseo_native_subagents") {
+      // COMPAT(nativeSubagentsV1): remove after 2027-03-31 with the V1 prefix.
       if (
         message.startsWith(NATIVE_SUBAGENTS_PREFIX) ||
         message.startsWith(HARNESS_SUBAGENTS_PREFIX)

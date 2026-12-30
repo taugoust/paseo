@@ -23,15 +23,22 @@ export interface SubagentPresentationCall {
   args: unknown;
   result: PiToolResult;
 }
+// Harness launches carry acceptance (single, or per tasks/chain item); plain pi-subagents calls don't.
+function hasItemAcceptance(items: unknown) {
+  return (
+    Array.isArray(items) &&
+    items.some((item) => typeof item === "object" && item !== null && "acceptance" in item)
+  );
+}
+
 function isManagedSubagentCall(call: SubagentPresentationCall, args: Record<string, unknown>) {
   return (
     /::paseo-child::\d+$/.test(call.callId) ||
     Object.hasOwn(args, "acceptance") ||
-    Array.isArray(args.tasks) ||
-    Array.isArray(args.chain) ||
-    args.operation === "resume" ||
-    (args.action === "resume" &&
-      (Object.hasOwn(args, "task_id") || Object.hasOwn(args, "taskId"))) ||
+    Object.hasOwn(args, "operation") ||
+    hasItemAcceptance(args.tasks) ||
+    hasItemAcceptance(args.chain) ||
+    (args.action === "resume" && Object.hasOwn(args, "task_id")) ||
     ("_paseoWorkAgent" in args && args._paseoWorkAgent === true) ||
     (typeof call.result === "object" && call.result?.details?.tui_subagent === true)
   );

@@ -20,6 +20,19 @@ import { ProviderSubagentStore } from "../../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../../timeline/index.js";
 import { streamPiHistory } from "../../history-mapper.js";
 import { readPiTranscript } from "../../transcript.js";
+import { HARNESS_SUBAGENTS_PREFIX } from "./native-subagent-links.js";
+
+const harnessBinding = (overrides: Record<string, unknown> = {}) => ({
+  taskId: `subagent-task-${"a".repeat(24)}`,
+  childId: `subagent-child-${"b".repeat(24)}`,
+  attempt: 1,
+  runtimeId: "owned",
+  status: "running",
+  agent: "worker",
+  ...overrides,
+});
+const harnessMessage = (bindings: unknown[]) =>
+  HARNESS_SUBAGENTS_PREFIX + JSON.stringify({ version: 2, bindings });
 
 function mapping(toolCall: PiTrackedToolCall, result: PiToolResult) {
   return createPiExtensionHost().mapToolCall({
@@ -112,6 +125,48 @@ describe("pi-subagents adapter", () => {
       })?.subagents,
     ).toEqual([{ type: "hide", id: "old::paseo-child::0" }]);
   });
+  test.each([
+    ["invalid JSON", `${HARNESS_SUBAGENTS_PREFIX}{`],
+    ["oversize", `${HARNESS_SUBAGENTS_PREFIX}${" ".repeat(64 * 1024)}`],
+    ["foreign taskId", harnessMessage([harnessBinding({ taskId: "foreign" })])],
+    ["control chars in task", harnessMessage([harnessBinding({ task: "unsafe\u001btext" })])],
+    ["relative sessionFile", harnessMessage([harnessBinding({ sessionFile: "relative/path" })])],
+    ["unknown status", harnessMessage([harnessBinding({ status: "unknown" })])],
+    ["extra key", harnessMessage([harnessBinding({ extra: true })])],
+    ["duplicate taskId", harnessMessage([harnessBinding(), harnessBinding()])],
+  ])("drops a malformed harness snapshot without rows or readers: %s", (_, message) => {
+    const mapped = createPiExtensionHost().mapRuntimeNotification(message);
+    expect({ subagents: mapped?.subagents, childSessions: mapped?.childSessions }).toEqual({
+      subagents: [],
+    });
+  });
+
+  test.each([
+    ["single acceptance", { agent: "worker", task: "inspect", acceptance: "passes" }, true],
+    [
+      "per-item tasks acceptance",
+      { tasks: [{ agent: "worker", task: "inspect", acceptance: "passes" }] },
+      true,
+    ],
+    [
+      "per-item chain acceptance",
+      { chain: [{ agent: "worker", task: "inspect", acceptance: "passes" }] },
+      true,
+    ],
+    ["operation", { operation: "resume" }, true],
+    ["task_id resume", { action: "resume", task_id: "subagent-task-x" }, true],
+    ["plain tasks", { tasks: [{ agent: "worker", task: "inspect" }] }, false],
+  ])("hides harness launches on replay, not plain tasks: %s", (_, args, harness) => {
+    const mapped = createPiExtensionHost().mapToolCall({
+      callId: "harness-call",
+      toolName: "subagent",
+      args,
+      status: "completed",
+      result: null,
+    });
+    expect(mapped?.subagents).toEqual(harness ? [{ type: "hide", id: "harness-call" }] : undefined);
+  });
+
   test("registers a successful resume as a new async attempt without spawn arguments", () => {
     const host = createPiExtensionHost();
     const resumed = host.mapToolCall({
@@ -622,7 +677,9 @@ describe("pi-subagents adapter", () => {
           result: null,
         });
         for (const event of start?.subagents ?? []) await live.apply("parent", "pi", event);
-        expect(await live.list("parent")).toEqual([]);
+        expect(await live.list("parent")).toEqual([
+          expect.objectContaining({ id: "refused", status: "running" }),
+        ]);
         const end = host.mapToolCall({
           callId: "refused",
           toolName: "subagent",

@@ -179,9 +179,7 @@ export const piSubagents: PiExtension = {
         toolCallId: call.callId,
       };
       if (call.status === "running")
-        return args.data.async
-          ? { detail, subagents: [{ ...base, status: "running" as const }] }
-          : { detail };
+        return { detail, subagents: [{ ...base, status: "running" as const }] };
       const details = Details.safeParse(
         typeof call.result === "object" ? call.result?.details : null,
       );
@@ -221,12 +219,7 @@ export const piSubagents: PiExtension = {
         if (projected?.managed) {
           return {
             detail: projected.detail,
-            ...(/::paseo-child::\d+$/.test(call.callId) ||
-            (call.status !== "running" &&
-              typeof call.result === "object" &&
-              call.result?.details?.tui_subagent === true)
-              ? { subagents: [{ type: "hide" as const, id: call.callId }] }
-              : {}),
+            subagents: [{ type: "hide" as const, id: call.callId }],
           };
         }
         if (call.toolName === "bg_wait") return mapWait(call);

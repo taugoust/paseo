@@ -119,7 +119,6 @@ export function createSubagentsForParentSelector(
 ): (state: SessionStoreSnapshot) => SubagentRow[] {
   let previousAgents: Array<[string, Map<string, Agent>]> = [];
   let previousRows: SubagentRow[] | null = null;
-  let previousHarnessTaskIds = harnessTaskIds;
 
   return (state) => {
     const agents = Object.entries(state.sessions).map(
@@ -127,7 +126,6 @@ export function createSubagentsForParentSelector(
     );
     if (
       previousRows &&
-      harnessTaskIds === previousHarnessTaskIds &&
       agents.length === previousAgents.length &&
       agents.every(
         ([serverId, map], index) =>
@@ -139,7 +137,6 @@ export function createSubagentsForParentSelector(
 
     const rows = selectSubagentsForParent(state, params, pendingArchiveIds, harnessTaskIds);
     previousAgents = agents;
-    previousHarnessTaskIds = harnessTaskIds;
     if (!previousRows || !equal(previousRows, rows)) {
       previousRows = rows;
     }

@@ -4,7 +4,6 @@ export const NATIVE_SUBAGENTS_PREFIX = "PI_NATIVE_SUBAGENTS_V1:";
 export const HARNESS_SUBAGENTS_PREFIX = "PI_HARNESS_SUBAGENTS_V2:";
 const MAX_MESSAGE_LENGTH = 64 * 1024;
 const MAX_BINDINGS = 128;
-const MAX_ID_LENGTH = 1024;
 const MAX_TASK_ID_LENGTH = 1024;
 const MAX_CHILD_ID_LENGTH = 1024;
 const MAX_RUNTIME_ID_LENGTH = 256;
@@ -76,7 +75,6 @@ function boundedTask(value: unknown): value is string {
 }
 
 function validBindingIdentity(
-  id: unknown,
   taskId: unknown,
   childId: unknown,
   attempt: unknown,
@@ -85,7 +83,6 @@ function validBindingIdentity(
   agent: unknown,
 ): boolean {
   return (
-    boundedString(id, MAX_ID_LENGTH) &&
     nativeId(taskId, "task", MAX_TASK_ID_LENGTH) &&
     nativeId(childId, "child", MAX_CHILD_ID_LENGTH) &&
     Number.isSafeInteger(attempt) &&
@@ -115,8 +112,7 @@ function parseBinding(entry: unknown, ids: Set<string>): Binding | undefined {
   )
     return undefined;
   const { taskId, childId, attempt, runtimeId, sessionFile, status, agent, task } = entry;
-  if (!validBindingIdentity(taskId, taskId, childId, attempt, runtimeId, status, agent))
-    return undefined;
+  if (!validBindingIdentity(taskId, childId, attempt, runtimeId, status, agent)) return undefined;
   if (!validBindingOptions(sessionFile, task) || ids.has(taskId as string)) return undefined;
   ids.add(taskId as string);
   return {
@@ -138,12 +134,11 @@ function providerStatus(status: Binding["status"]) {
 }
 
 function parsePayload(message: string): Binding[] | undefined | null {
-  const prefix = HARNESS_SUBAGENTS_PREFIX;
-  if (!message.startsWith(prefix)) return undefined;
+  if (!message.startsWith(HARNESS_SUBAGENTS_PREFIX)) return undefined;
   if (message.length > MAX_MESSAGE_LENGTH) return null;
   let raw: unknown;
   try {
-    raw = JSON.parse(message.slice(prefix.length));
+    raw = JSON.parse(message.slice(HARNESS_SUBAGENTS_PREFIX.length));
   } catch {
     return null;
   }
@@ -172,6 +167,7 @@ export function createNativeSubagentMapper(): (
   const latest = new Map<string, Binding>();
   const readSessions = new Set<string>();
   return (message) => {
+    // COMPAT(nativeSubagentsV1): remove after 2027-03-31 with the V1 prefix.
     if (message.startsWith(NATIVE_SUBAGENTS_PREFIX)) return { subagents: [] };
     const bindings = parsePayload(message);
     if (bindings === undefined) return undefined;
