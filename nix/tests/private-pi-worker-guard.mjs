@@ -59,7 +59,6 @@ assert.match(env.PASEO_HOST, /^127\.0\.0\.1:[0-9]+$/);
 const port = Number(env.PASEO_HOST.split(":")[1]);
 assert(port > 0 && port <= 65535 && ![6767, 16767].includes(port), "private Paseo port required");
 assert.equal(env.PASEO_LISTEN, env.PASEO_HOST);
-assert.equal(env.PASEO_TERMINAL_TOPOLOGY, "1");
 assert.equal(env.PI_TUI_WORKER_LAUNCH_MODE, "none");
 assert(env.HC_SESSION && env.HC_SESSION !== "default", "private HC_SESSION required");
 assert.equal(env.DBUS_SESSION_BUS_ADDRESS, `unix:path=/run/user/${process.getuid()}/bus`);

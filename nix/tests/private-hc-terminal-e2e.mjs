@@ -102,7 +102,6 @@ const env = {
   PI_PASEO_TUI_BIN: privatePi,
   PI_PASEO_UNSAFE_TUI_BIN: privatePi,
   PI_PASEO_FORK_START_TIMEOUT_MS: "120000",
-  PASEO_TERMINAL_TOPOLOGY: "1",
   CODEX_HOME: join(root, "codex"),
   CLAUDE_CONFIG_DIR: join(root, "claude"),
   GH_CONFIG_DIR: join(root, "gh"),
@@ -281,7 +280,7 @@ await writeFile(
   `import assert from 'node:assert/strict'; import { existsSync, readFileSync, realpathSync } from 'node:fs'; import { join, resolve as resolvePath } from 'node:path';
 ${assertPrivateBoundary.toString()}
 const env=process.env; assertPrivateBoundary(env, ${JSON.stringify(root)}, ${port}, ${JSON.stringify(socket)}, ${JSON.stringify(privatePaths)}, ${JSON.stringify(privateWorker)});
-assert.equal(env.PASEO_TERMINAL_TOPOLOGY,'1'); assert.equal(env.PI_TUI_WORKER_LAUNCH_MODE,'none');
+assert.equal(env.PI_TUI_WORKER_LAUNCH_MODE,'none');
 for(const key of ['AGENTSH_SESSION_ID','AGENTSH_PERMISSION_GATE_SOCKET','PI_AGENTSH_ENABLE','PI_AUTO_GOAL_WORKER_BIN','OPENAI_API_KEY','OPENROUTER_API_KEY','ANTHROPIC_API_KEY','CLAUDE_CODE_OAUTH_TOKEN','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','GH_TOKEN','GITHUB_TOKEN']) assert(!env[key], key+' must not be inherited');
 for(const path of env.PATH.split(':')) assert(path.startsWith('/nix/store/')||path.startsWith(${JSON.stringify(`${root}/`)}),'non-private executable lookup');
 assert.equal(env.DBUS_SESSION_BUS_ADDRESS,${JSON.stringify(env.DBUS_SESSION_BUS_ADDRESS)});
@@ -296,7 +295,6 @@ const unsafeKeys = [
   "PI_TUI_WORKER_STATE_ROOT",
   "PASEO_CLI",
   "PASEO_HOST",
-  "PASEO_TERMINAL_TOPOLOGY",
   "PI_PASEO_BRIDGE_DEFAULT_AUTO_CONNECT",
   "PI_PASEO_BRIDGE_IMPORT_SESSIONS",
   "PI_PASEO_BRIDGE_GENERATE_TITLES",
@@ -617,7 +615,7 @@ export default async (pi) => {
   pi.on('input', (event) => {
     if(process.env.PI_TUI_WORKER_MANIFEST && event.text === ${JSON.stringify(renameWorkerInput)}) pi.setSessionName(${JSON.stringify(renamedWorkerTitle)});
   });
-  pi.on('session_start', (_event, ctx) => { rootTui = ctx.hasUI && !process.env.PI_TUI_WORKER_MANIFEST; if(rootTui) pi.setSessionName('Parity root'); });
+  pi.on('session_start', (_event, ctx) => { if(process.env.PASEO_TERMINAL_TOPOLOGY) throw new Error('Pi must not inherit server topology mode'); rootTui = ctx.hasUI && !process.env.PI_TUI_WORKER_MANIFEST; if(rootTui) pi.setSessionName('Parity root'); });
   pi.on('resources_discover', async () => { if(rootTui) await writeFile(${JSON.stringify(join(root, "root-ready"))},'ready'); });
 }`,
   );
@@ -633,9 +631,13 @@ export default async (pi) => {
       throw error;
     }
   });
-  const daemon = spawnIsolated(paseo, ["daemon", "run", "--home", env.PASEO_HOME], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const daemon = spawnIsolated(
+    envExecutable,
+    ["PASEO_TERMINAL_TOPOLOGY=1", paseo, "daemon", "run", "--home", env.PASEO_HOME],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   processes.push(daemon);
   const daemonLog = createWriteStream(join(root, "daemon-stdout.log"));
   daemon.stdout.pipe(daemonLog);
