@@ -11,6 +11,7 @@ import {
   readFile,
   readdir,
   realpath,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -1097,7 +1098,8 @@ export default async (pi) => {
     const manifest = JSON.parse(
       await readFile(join(worker.sessionFile, "../manifest.json"), "utf8"),
     );
-    assert.equal(await workerRunning(worker), true);
+    const flockHeld = await workerRunning(worker);
+    assert.equal(flockHeld, true);
     const unit = workerUnit(worker);
     const active = run("systemctl", [
       "--user",
@@ -1111,11 +1113,27 @@ export default async (pi) => {
     const stat = await readFile(`/proc/${current.pid}/stat`, "utf8");
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     assert(!["Z", "X", "x"].includes(fields[0]));
-    const source = hc
-      ? await hc.get(worker.placement.paneId)
-      : (await nativeBackend.snapshot(nativeSocket)).panes.find((pane) => pane.id === nativeIds[1]);
-    assert(source, "Original worker source disappeared");
-    if (hc) assert.equal(source.state, "live");
+    let source;
+    if (hc) {
+      const terminal = await hc.get(worker.placement.paneId);
+      assert.equal(terminal.state, "live");
+      source = {
+        socket: worker.placement.socketPath,
+        address: terminal.address,
+        processId: terminal.processId,
+        nonce: terminal.labels["pi.worker.nonce"],
+      };
+    } else {
+      const snapshot = await nativeBackend.snapshot(nativeSocket);
+      const pane = snapshot.panes.find((row) => row.id === nativeIds[1]);
+      assert(pane && !pane.exited, "Original worker pane disappeared");
+      source = {
+        socket: snapshot.socket,
+        serverId: snapshot.serverId,
+        pane: pane.id,
+        processId: pane.processId,
+      };
+    }
     return {
       runtime: Object.fromEntries(
         [
@@ -1137,7 +1155,7 @@ export default async (pi) => {
       unit,
       active,
       flock: workerLockPath(worker),
-      flockHeld: true,
+      flockHeld,
       source,
       workerDirectories: (await readdir(join(env.PI_TUI_WORKER_STATE_ROOT, "workers"))).sort(),
     };
@@ -1159,8 +1177,7 @@ export default async (pi) => {
       worker.placement.ownershipNonce,
     );
     assert.deepEqual(viewerBefore.argv, [nativeRoutes.hc, "attach", worker.placement.paneId]);
-    checkBoundary();
-    assert.equal(await nativeBackend.closePane(nativeSocket, viewerBefore.id), true);
+    run("herdr", ["pane", "close", viewerBefore.id]);
     const after = await nativeBackend.snapshot(nativeSocket);
     assert.equal(
       after.panes.some((pane) => pane.id === viewerBefore.id),
@@ -1171,11 +1188,11 @@ export default async (pi) => {
   } else {
     // The tmux pane is the workload. Close only our independent native attach client.
     const clients = () =>
-      run("tmux", ["-S", socket, "list-clients", "-F", "#{client_pid}\t#{client_name}"])
+      run("tmux", ["-S", socket, "list-clients", "-F", "#{client_pid} #{client_name}"])
         .trim()
         .split("\n")
         .filter(Boolean)
-        .map((line) => line.split("\t"));
+        .map((line) => line.split(" "));
     const previousClients = new Set(clients().map(([pid]) => pid));
     const attachment = nativeBackend.attach(nativeSocket, viewerBefore, { proxy: tmuxProxy });
     const nativeViewer = spawnIsolated(
@@ -1229,6 +1246,13 @@ export default async (pi) => {
     );
     viewerEvidence = { attachment, pid, clientName, output: viewerOutput };
   }
+  // Two fresh daemon persists: the second ends a reconcile that began after the close.
+  const topologyFile = join(env.PASEO_HOME, "tmux-topology.json");
+  const persists = new Set();
+  await changed(env.PASEO_HOME, async () => {
+    persists.add((await stat(topologyFile, { bigint: true })).mtimeNs);
+    return persists.size > 2;
+  });
   const afterViewerClose = await sourceIdentity();
   assert.deepEqual(afterViewerClose, beforeViewerClose);
   await writeFile(
@@ -1237,6 +1261,8 @@ export default async (pi) => {
   );
   console.log(`PASS ${backend} external owned viewer close preserves live original worker`);
   await publicPhase("worker-public-reopen", async () => {
+    const listed = await waitTerminals((rows) => rows.some((row) => row.id === ids[1]));
+    assert.equal(listed.find((row) => row.id === ids[1]).workspaceId, workerAgent.workspaceId);
     await chatInput(workerAgent, ids[1], "PRIVATE_REOPEN_INPUT", "ACK_PRIVATE_REOPEN_INPUT");
   });
   const afterPublicReopen = await sourceIdentity();
