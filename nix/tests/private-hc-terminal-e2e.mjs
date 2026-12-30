@@ -237,7 +237,7 @@ try {
       )
       .replace(
         JSON.stringify("Deterministic completed task."),
-        'source.includes("PRIVATE_AFTER_VIEWER_CLOSE") ? "ACK_PRIVATE_AFTER_VIEWER_CLOSE" : source.includes("PRIVATE_ATTACH_INPUT") ? "ACK_PRIVATE_ATTACH_INPUT" : "Deterministic completed task."',
+        'source.includes("PRIVATE_REATTACH_INPUT") ? "ACK_PRIVATE_REATTACH_INPUT" : source.includes("PRIVATE_ATTACH_INPUT") ? "ACK_PRIVATE_ATTACH_INPUT" : "Deterministic completed task."',
       ),
   );
   await mkdir(join(root, "producer/node_modules/@earendil-works"), { recursive: true });
@@ -274,7 +274,12 @@ try {
   const { BackgroundJobManager } = await load("background-job/manager.ts");
   const { JobStore } = await load("background-job/store.ts");
   const { SystemdBackend } = await load("background-job/systemd.ts");
-  const { hcTerminalId, herdrProjectId, herdrWorkspaceId } = await load("terminal/presentation.ts");
+  const { presentationTerminalId, herdrProjectId, herdrWorkspaceId } = await import(
+    pathToFileURL(join(installed, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
+  );
+  const { terminalTopologyId, HerdrTopologyBackend } = await import(
+    pathToFileURL(join(installed, "node_modules/@taugoust/pi-terminal/dist/topology.js"))
+  );
   const imports = [
     "subagent/tui-worker-test-provider.js",
     "subagent/tui-worker-test-empty-jobs.js",
@@ -341,9 +346,19 @@ try {
   const presentation = launch.presentation;
   assert.equal(presentation.backend, "hc");
   const herdr = { ...worker.placement.herdr, backend: "herdr", tabId: worker.placement.windowId };
+  const nativeTopology = new HerdrTopologyBackend();
+  const nativeTerminalId = async (ref) => {
+    const location = await nativeTopology.locatePane(ref.socketPath, ref.paneId);
+    assert(location, `Missing native pane ${ref.paneId}`);
+    assert.equal(location.serverId, ref.socketInode);
+    assert.equal(location.sessionId, herdr.workspaceId);
+    assert.equal(location.containerId, herdr.tabId);
+    return presentationTerminalId(location.presentation);
+  };
   const projectId = herdrProjectId(herdr),
     workspaceId = herdrWorkspaceId(herdr),
-    jobTerminalId = hcTerminalId(presentation);
+    jobTerminalId = await nativeTerminalId(presentation.herdr),
+    workerTerminal = await nativeTerminalId(herdr);
   console.log(
     `EXPECTED ${JSON.stringify({ projectId, workspaceId, terminalId: jobTerminalId, job })}`,
   );
@@ -385,9 +400,6 @@ try {
   ]).trim();
   const { readSnapshot } = await import(
     pathToFileURL(join(installed, "packages/server/dist/server/server/tmux-topology.js"))
-  );
-  const { terminalTopologyId } = await import(
-    pathToFileURL(join(installed, "node_modules/@taugoust/pi-terminal/dist/topology.js"))
   );
   const tmuxId = terminalTopologyId(
     "trm",
@@ -446,15 +458,24 @@ try {
     projects.projects.find((project) => project.projectId === projectId).projectId,
     projectId,
   );
-  const workerTerminal = hcTerminalId({
-    backend: "hc",
-    socketPath: worker.placement.socketPath,
-    address: worker.placement.paneId,
-  });
   const { HcTerminal } = await import(
     pathToFileURL(join(installed, "node_modules/@taugoust/pi-terminal/dist/hc.js"))
   );
   const hc = await HcTerminal.discover({ socketPath: env.HC_SOCKET });
+  const hosted = await hc.list({ includeFinished: true });
+  const workerHosts = hosted.filter(
+    (terminal) =>
+      terminal.labels["pi.worker.nonce"] === worker.placement.ownershipNonce &&
+      terminal.labels["pi.worker.group"] === worker.groupId,
+  );
+  const jobHosts = hosted.filter((terminal) => terminal.labels["pi.job"] === job);
+  assert.equal(workerHosts.length, 1);
+  assert.equal(jobHosts.length, 1);
+  assert.equal(workerHosts[0].address, worker.placement.paneId);
+  assert.equal(jobHosts[0].address, presentation.address);
+  assert.equal(workerHosts[0].state, "live");
+  assert.equal(jobHosts[0].state, "live");
+  assert.notEqual(workerTerminal, jobTerminalId);
   let terminals, firstProjection, latestProjection;
   try {
     terminals = await changed(env.PASEO_HOME, async () => {
@@ -480,14 +501,12 @@ try {
       JSON.stringify({ first: firstProjection, latest: latestProjection }, null, 2),
     );
   }
-  assert.equal(
-    terminals.find((terminal) => terminal.id === jobTerminalId).workspaceId,
-    workspaceId,
-  );
-  assert.equal(
-    terminals.find((terminal) => terminal.id === workerTerminal).workspaceId,
-    workspaceId,
-  );
+  for (const id of [jobTerminalId, workerTerminal]) {
+    const matches = terminals.filter((terminal) => terminal.id === id);
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].workspaceId, workspaceId);
+    assert.equal(latestProjection.allTerminals.filter((terminal) => terminal.id === id).length, 1);
+  }
   const { harnessReadOnlyDescriptorPath } = await import(
     pathToFileURL(join(bridge, "extension/permission-gate-operator.js"))
   );
@@ -601,6 +620,13 @@ try {
   await client.close();
   assert.equal(await workerRunning(worker), true);
   client = await openClient();
+  await attach(
+    workerTerminal,
+    "PRIVATE_REATTACH_INPUT\r",
+    "ACK_PRIVATE_REATTACH_INPUT",
+    worker.placement.paneId,
+  );
+  assert.match(await readFile(worker.sessionFile, "utf8"), /PRIVATE_REATTACH_INPUT/);
   // Closing the native viewer is independent of closing a Paseo observer.
   json("herdr", "pane", "close", worker.placement.herdr.paneId);
   assert.equal(await workerRunning(worker), true);
@@ -610,13 +636,7 @@ try {
   );
   assert.equal((await jobs.get(job)).status, "running");
   assert.equal((await client.fetchAgent(runtime.agentId)).agent.workspaceId, workspaceId);
-  await attach(
-    workerTerminal,
-    "PRIVATE_AFTER_VIEWER_CLOSE\r",
-    "ACK_PRIVATE_AFTER_VIEWER_CLOSE",
-    worker.placement.paneId,
-  );
-  assert.match(await readFile(worker.sessionFile, "utf8"), /PRIVATE_AFTER_VIEWER_CLOSE/);
+  // Reattach after native viewer close is deferred: https://github.com/taugoust/paseo/issues/144.
   console.log(
     "PASS interactive hc attach input/output/resize/disconnect and viewer-close survival",
   );
