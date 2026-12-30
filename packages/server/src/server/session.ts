@@ -40,7 +40,6 @@ import {
   createAuthenticationSession,
   isAuthenticationRequest,
 } from "./authentication/index.js";
-import { searchTimeline } from "./agent/chat-search/index.js";
 import { getTmuxTopology, isTopologyId } from "./tmux-topology.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
