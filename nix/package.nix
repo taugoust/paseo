@@ -71,6 +71,7 @@ buildNpmPackage rec {
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [
     autoPatchelfHook
+    procps
   ];
 
   buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
