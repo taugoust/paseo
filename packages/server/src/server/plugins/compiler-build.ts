@@ -192,12 +192,6 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         [genericPresentation, new Set(["./subagent-task-summary.js"])],
         [realpathSync.native(path.join(path.dirname(genericPresentation), "subagent-task-summary.js")), new Set<string>()],
         [toolCallDisplay, new Set(["./paseo-tool-presentation/index.js", "./path-utils.js", "./generic-tool-presentation.js"])],
-        ...["../tool-name-normalization.js", "./path-utils.js"].map(
-          (file): [string, ReadonlySet<string>] => [
-            realpathSync.native(path.join(path.dirname(paseoPresentation), file)),
-            new Set<string>(),
-          ],
-        ),
         [paseoPresentation, new Set(["../tool-name-normalization.js", "./catalog.js", "./summary-text.js", "./agent-message.js", "./detail-sections.js"])],
         [realpathSync.native(path.join(path.dirname(paseoPresentation), "agent-message.js")), new Set(["./summary-text.js"])],
         [realpathSync.native(path.join(path.dirname(paseoPresentation), "detail-sections.js")), new Set(["../tool-name-normalization.js", "../generic-tool-presentation.js", "./catalog.js"])],
