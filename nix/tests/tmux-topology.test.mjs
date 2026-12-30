@@ -327,7 +327,7 @@ test("linked windows choose lowest numeric eligible session; owner changes prese
   assert.notEqual(linked.projectId, original.projectId);
 });
 
-test("import uses real schema and is idempotent; an agent pane gets one interactive terminal", async (t) => {
+test("import uses real schema and is idempotent; Pi panes get no terminal", async (t) => {
   const f = await fixture(t);
   await f.topology.start();
   await f.topology.reconcile();
@@ -335,7 +335,7 @@ test("import uses real schema and is idempotent; an agent pane gets one interact
   assert.equal(f.workspaces.records.size, 2);
   assert.equal(f.projects.writes.length, 2);
   assert.equal(f.workspaces.writes.length, 2);
-  assert.equal(f.creates.length, 2);
+  assert.equal(f.creates.length, 1);
   assert.equal(f.creates[0].args[1], f.current.socket);
   assert.deepEqual(f.calls, []);
   const index = JSON.parse(await fs.readFile(path.join(f.home, "tmux-topology.json"), "utf8"));
@@ -343,8 +343,8 @@ test("import uses real schema and is idempotent; an agent pane gets one interact
   assert.equal(JSON.stringify(index).includes("token"), false);
 });
 
-test("registered Herdr Pi and hc job viewer classify from private records; the Pi's own terminal closes through archive", async (t) => {
-  const { presentationTerminalId, herdrWorkspaceId, hcTerminalId } = await import(
+test("registered Herdr Pi has only its chat; hc job viewer retains its terminal", async (t) => {
+  const { herdrWorkspaceId, hcTerminalId } = await import(
     pathToFileURL(path.join(install, "node_modules/@taugoust/pi-terminal/dist/presentation.js"))
       .href
   );
@@ -415,14 +415,13 @@ test("registered Herdr Pi and hc job viewer classify from private records; the P
   );
   const associations = [];
   const archived = [];
-  const owners = [];
   Object.assign(f.options, {
     backends: [herdr],
     sockets: async () => [socket],
     snapshot: (server) => readSnapshot(server, herdr),
     associateAgent: async (...args) => associations.push(args),
     archiveAgent: async (...args) => archived.push(args) > 0,
-    archiveAgentOwner: async (id) => owners.push(id),
+    archiveAgentOwner: async () => assert.fail("only chat archive ends Pi"),
   });
   await fs.writeFile(unitState, "active\n");
   f.topology = new TmuxTopology(f.options);
@@ -433,13 +432,6 @@ test("registered Herdr Pi and hc job viewer classify from private records; the P
     f.creates.map(({ id, name, command, args, env }) => ({ id, name, command, args, env })),
     [
       {
-        id: presentationTerminalId(root),
-        name: "p1",
-        command: "/private/herdr",
-        args: ["terminal", "attach", "term1"],
-        env: { HERDR_SOCKET_PATH: socket },
-      },
-      {
         id: hcTerminalId(job),
         name: "Private job",
         command: "/private/hc",
@@ -448,8 +440,6 @@ test("registered Herdr Pi and hc job viewer classify from private records; the P
       },
     ],
   );
-  assert.equal(await f.topology.closeTerminal(presentationTerminalId(root)), true);
-  assert.deepEqual(owners, ["root-agent"]);
   await fs.writeFile(unitState, "inactive\n");
   assert.equal((await readSnapshot(socket, herdr)).panes[1].backgroundJob, false);
   // A Pi on a bridge without presentations, or with its pane gone, is never auto-archived.
@@ -467,32 +457,37 @@ test("registered Herdr Pi and hc job viewer classify from private records; the P
   f.topology.stop();
 });
 
-test("an unregistered Pi's terminal, workspace and project close normally", async (t) => {
+test("an unregistered Pi has no terminal; workspace and project close normally", async (t) => {
   const f = await fixture(t);
   f.options.archiveAgentOwner = async () => assert.fail("no registered owner");
   await f.topology.start();
   const p = [...f.topology.placements.values()].find((x) => x.tmuxWindowId === "@2");
   const terminal = topologyId("trm", f.current.socket, f.current.serverId, "%2");
-  assert.equal(await f.topology.closeTerminal(terminal), true);
+  assert.equal(await f.topology.closeTerminal(terminal), false);
   assert.equal(await f.topology.closeWorkspace(p.workspaceId), true);
   assert.equal(await f.topology.closeProject(p.projectId), true);
   const closed = f.calls.map(([, [command, , id]]) => `${command} ${id}`);
-  assert.deepEqual(closed, ["kill-pane %2", "kill-window @2", "kill-session $2"]);
+  assert.deepEqual(closed, ["kill-window @2", "kill-session $2"]);
 });
 
-test("ordinary→agent keeps its terminal and a pane move detaches the proxy only", async (t) => {
+test("ordinary→agent detaches its terminal, with or without an agent ID; shell moves detach only", async (t) => {
   const f = await fixture(t);
   await f.topology.start();
-  f.current.panes[0].agent = true;
-  await f.topology.reconcile();
-  assert.equal(f.detaches.length, 0);
+  const terminal = f.creates[0].id;
+  for (const agentId of [undefined, "registered-pi"]) {
+    Object.assign(f.current.panes[0], { agent: true, agentId });
+    await assert.rejects(f.topology.closeTerminal(terminal), /archive its chat/);
+    await f.topology.reconcile();
+    assert.equal(f.terminalManager.getTerminal(terminal), undefined);
+    Object.assign(f.current.panes[0], { agent: false, agentId: undefined });
+    await f.topology.reconcile();
+  }
+  assert.deepEqual(f.detaches, [terminal, terminal]);
   assert.deepEqual(f.calls, []);
-  f.current.panes[0].agent = false;
-  await f.topology.reconcile();
   f.current.panes[0].windowId = "@2";
   f.current.panes[0].sessionId = "$2";
   await f.topology.reconcile();
-  assert.equal(f.detaches.length, 1);
+  assert.equal(f.detaches.length, 3);
   assert.deepEqual(f.calls, []);
 });
 
@@ -501,10 +496,10 @@ test("dead panes get no pane bridge and a pane that dies loses its bridge", asyn
   f.current.panes[0].dead = true;
   await f.topology.start();
   await f.topology.reconcile();
-  assert.equal(f.creates.length, 1);
+  assert.equal(f.creates.length, 0);
   f.current.panes[0].dead = false;
   await f.topology.reconcile();
-  assert.equal(f.creates.length, 2);
+  assert.equal(f.creates.length, 1);
   f.current.panes[0].dead = true;
   await f.topology.reconcile();
   assert.equal(f.detaches.length, 1);
@@ -527,7 +522,7 @@ test("UI terminal creation allocates pane in exact workspace and close alone kil
   assert.equal(f.creates.at(-1).name, "%9");
   assert.ok(f.calls[0][1].includes("TEST=ok"));
   await f.topology.reconcile();
-  assert.equal(f.creates.length, 3);
+  assert.equal(f.creates.length, 2);
   assert.equal(await f.topology.closeTerminal(terminal.id), true);
   assert.equal(await f.topology.closeTerminal(terminal.id), false);
   assert.equal(f.calls.at(-1)[1][0], "kill-pane");
@@ -645,7 +640,7 @@ test("failed socket is not death; server incarnation change detaches only; stale
   await assert.rejects(f.topology.createWorkspace(p.projectId, "/same"), /Stale/);
   assert.deepEqual(f.calls, []);
   await f.topology.reconcile();
-  assert.equal(f.detaches.length, 2);
+  assert.equal(f.detaches.length, 1);
   assert.deepEqual(f.calls, []);
 });
 
@@ -660,7 +655,7 @@ test("tagged Pi follows window placement without replacing its TUI", async (t) =
   f.current.panes[1].sessionId = "$10";
   await f.topology.reconcile();
   assert.notEqual(associations.at(-1)[1], before);
-  assert.equal(f.creates.length, 3);
+  assert.equal(f.creates.length, 1);
   assert.deepEqual(f.calls, []);
 });
 
@@ -678,7 +673,7 @@ test("absent known socket retires projection; missing executable does not", asyn
   };
   await f.topology.reconcile();
   assert.equal(f.topology.placements.size, 0);
-  assert.equal(f.detaches.length, 2);
+  assert.equal(f.detaches.length, 1);
   assert.deepEqual(f.calls, []);
 });
 
@@ -762,7 +757,7 @@ test("confirmed reap archives only tracked missing Pi pane once and never mutate
   await f.topology.reconcile();
   assert.deepEqual(archived, [["reaped-pi", owner.workspaceId]]);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.creates.length, 2); // unrelated ordinary pane survives
+  assert.equal(f.creates.length, 1); // unrelated ordinary pane survives
   const saved = JSON.parse(await fs.readFile(path.join(f.home, "tmux-topology.json"), "utf8"));
   assert.deepEqual(saved.agents, []);
 });
@@ -1054,7 +1049,7 @@ test("unknown startup owner is protected, verified same-pane successor retires o
     archived.map((a) => a[0]),
     ["old-pi"],
   );
-  assert.equal(f.creates.length, 3);
+  assert.equal(f.creates.length, 1);
   assert.deepEqual(f.calls, []);
 });
 
@@ -1107,7 +1102,7 @@ test("Clara B->A same-pane ghost retires once, persisted restart and explicit cl
   assert.equal(await again.closeAgent(ghostB, f.workspace), true);
   assert.equal(await again.closeAgent(ghostB, f.workspace), true);
   assert.equal(f.archived.length, 1);
-  assert.equal(f.creates.length, 2);
+  assert.equal(f.creates.length, 1);
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.detaches, []);
 });
@@ -1392,16 +1387,8 @@ test("explicit ghost close before reconciliation archives metadata, not successo
   assert.deepEqual(await savedAgents(f), []);
   assert.equal(f.current.panes[1].agentId, currentA);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.creates.length, 2);
+  assert.equal(f.creates.length, 1);
 });
-
-// Fresh terminals: an incarnation change re-keys both, a moved agent pane re-attaches.
-const moved = {
-  "changed incarnation": 4,
-  "changed workspace": 3,
-  "old owner elsewhere": 3,
-  "other socket old owner": 3,
-};
 for (const guard of [
   "unknown owner",
   "legacy owner",
@@ -1466,7 +1453,7 @@ for (const guard of [
     // A live old agent elsewhere may update its binding, but must not archive.
     assert.ok((await savedAgents(f)).includes(ghostB));
     assert.deepEqual(f.calls, []);
-    assert.equal(f.creates.length, moved[guard] ?? 2);
+    assert.equal(f.creates.length, guard === "changed incarnation" ? 2 : 1);
   });
 }
 
@@ -1553,7 +1540,7 @@ test("automatic successor callback failure persists binding and retries idempote
   assert.deepEqual(f.archived, [[ghostB, f.workspace]]);
   assert.equal(attempts, 2);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.creates.length, 2);
+  assert.equal(f.creates.length, 1);
 });
 
 test("successor callback failure keeps old binding until successful explicit retry", async (t) => {
@@ -1569,7 +1556,7 @@ test("successor callback failure keeps old binding until successful explicit ret
   assert.equal(await f.topology.closeAgent(ghostB, f.workspace), true);
   assert.deepEqual(f.archived, [[ghostB, f.workspace]]);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.creates.length, 2);
+  assert.equal(f.creates.length, 1);
 });
 
 test("restart loads identity index and does not recreate existing proxies", async (t) => {
@@ -1579,7 +1566,7 @@ test("restart loads identity index and does not recreate existing proxies", asyn
   const again = new TmuxTopology(f.options);
   t.after(() => again.stop());
   await again.start();
-  assert.equal(f.creates.length, 2);
+  assert.equal(f.creates.length, 1);
   assert.equal(again.placements.size, 2);
 });
 

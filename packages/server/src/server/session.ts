@@ -2467,7 +2467,9 @@ export class Session {
       if (this.isCleanedUp) {
         return;
       }
-      await this.workspaceObservation.reconcileNow();
+      // Registry writers await every session's listener. A full observation pass per session
+      // would hold each writer's reply, so coalesce it outside the writer's wait (#155).
+      this.workspaceObservation.scheduleReconcile({ immediate: true });
     } catch (error) {
       this.sessionLogger.warn(
         { err: error, workspaceId: mutation.workspaceId, mutationKind: mutation.kind },
