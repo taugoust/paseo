@@ -38,6 +38,3 @@ keep \
   packages/app/src/components/tool-call-details.tsx \
   packages/app/src/components/message.tsx \
   packages/app/src/types/stream.ts
-
-cp -r packages/server/node_modules/node-pty/prebuilds \
-  "$install/packages/server/node_modules/node-pty/"

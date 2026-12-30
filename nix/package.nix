@@ -117,6 +117,14 @@ buildNpmPackage rec {
     # Build all server packages in dependency order (defined in package.json)
     npm run build:server
     wait "$pty_pid"
+
+    # esbuild emits statically referenced WASM under wasm/wasm; the worker's content hash
+    # expects the source-copied assets as flat siblings in wasm/.
+    worker_wasm=packages/server/dist/server/terminal-worker/wasm
+    cmp "$worker_wasm/ghostty-vt.wasm" "$worker_wasm/wasm/ghostty-vt.wasm"
+    cmp "$worker_wasm/ghostty-callbacks.wasm" "$worker_wasm/wasm/ghostty-callbacks.wasm"
+    rm -r "$worker_wasm/wasm"
+
     # The web UI is its own derivation, rebuilt only when the app or its packages change.
     mkdir -p packages/server/dist/server
     cp -r ${webUi} packages/server/dist/server/web-ui
