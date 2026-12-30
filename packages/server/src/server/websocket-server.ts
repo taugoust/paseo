@@ -267,6 +267,7 @@ import {
   type WireSessionScope,
 } from "./authorization/index.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
+import { getTmuxTopology } from "./tmux-topology.js";
 import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
   ApplicationSocketLease,
@@ -3685,6 +3686,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.
         toolPolicyEvaluation: true,
         backgroundWorkspaces: true,
+        terminalTopology: getTmuxTopology() !== undefined,
         // COMPAT(backgroundAgents): added in v0.15.0; remove gate after 2027-05-03.
         backgroundAgents: true,
         workspaceBaseBranch: true,
