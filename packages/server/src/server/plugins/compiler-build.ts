@@ -321,12 +321,12 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         }
         return moduleBoundaryError(location, owner, file);
       }
-      async function resolveImportFiles(
+      function resolveImportFiles(
         file: string,
         specifier: string,
         kind: PluginImportKind,
         typeOnly: boolean,
-      ): Promise<Set<string>> {
+      ): Set<string> {
         const resolvedImport = imports.resolve(specifier, file, kind);
         const declaration = resolvedImport?.filePath;
         const dependencyFiles = new Set<string>();
@@ -337,19 +337,9 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           (typeOnly || /\.d\.[cm]?ts$/.test(declaration) || !resolvedImport.isExternalLibraryImport)
         )
           dependencyFiles.add(declaration);
+        // onResolve checks runtime imports that survive esbuild; do not resolve them here twice.
         if (typeOnly && !declaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
-        }
-        if (!typeOnly && kind !== "type-reference") {
-          const resolution = await buildContext.resolve(specifier, {
-            importer: file,
-            resolveDir: path.dirname(file),
-            kind,
-          });
-          // esbuild owns missing-runtime errors: erased imports and guarded optional
-          // requires are legal. Inspect every dependency that actually resolves.
-          if (!resolution.errors.length && !resolution.external && resolution.namespace === "file")
-            dependencyFiles.add(realpathSync.native(resolution.path));
         }
         return dependencyFiles;
       }
@@ -384,7 +374,7 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           if (error) return error;
           // Host modules have separately enforced SDK boundaries and need no local installation.
           if (isHostOwnedRuntimeImport(specifier, packageSpecifier, typeOnly)) continue;
-          const dependencyFiles = await resolveImportFiles(file, specifier, kind, typeOnly);
+          const dependencyFiles = resolveImportFiles(file, specifier, kind, typeOnly);
           for (const dependencyFile of dependencyFiles) {
             const boundaryError = resolvedBoundaryError(dependencyFile, specifier, file, owner);
             if (boundaryError) return boundaryError;
