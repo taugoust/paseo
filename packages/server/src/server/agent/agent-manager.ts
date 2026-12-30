@@ -3086,8 +3086,9 @@ export class AgentManager {
     );
   }
 
-  private async applyAgentCreateHooks(
+  private async createAgentSession(
     config: AgentSessionConfig,
+    resolvedAgentId: string,
     options: CreateAgentOptions,
     origin: FirstSessionOrigin,
   ): Promise<ManagedAgent> {
@@ -3115,20 +3116,9 @@ export class AgentManager {
           convert: (values) => this.convertLegacyOptions(request.config.provider, values),
         }),
         internal: config.internal,
-      },
-      options: { ...options, env: request.env, metadata: request.metadata ?? options.metadata },
-    };
-  }
-
-  private async createAgentSession(
-    config: AgentSessionConfig,
-    resolvedAgentId: string,
-    options: CreateAgentOptions,
-    { history, publishWhenReady }: CreateAgentRegistrationOptions,
-  ): Promise<ManagedAgent> {
-    this.assertAcceptingAgentRegistrations();
-    config = this.withConvertedOptions(config);
-    ({ config, options } = await this.applyAgentCreateHooks(config, options));
+      };
+      options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
+    }
     if (hasIndependentHistory(config)) config = { ...config, cwd: resolveIndependentCwd(config) };
     const topology = getTmuxTopology();
     if (topology && config.provider === "pi") {
@@ -5787,7 +5777,7 @@ export class AgentManager {
         await this.closeAgentRuntime(agentId);
       }
       this.discardRetainedAgentState(agentId);
-      if (!archived.internal) this.dispatchStoredAgentState(archived);
+      if (!archived.internal) this.dispatchStoredAgentUpdated(archived);
       const confirmed = await registry.get(agentId);
       return Boolean(
         confirmed?.provider === "pi" &&
@@ -7476,51 +7466,15 @@ export class AgentManager {
     }
   }
 
-  /** Cancel a run whose provider acknowledged the interrupt but never settled it. */
+  /** Force the provider to stop a stuck run, then wait for its real terminal event. */
   private async forceCancelStuckRun(
     agent: ActiveManagedAgent,
     run: TrackedAgentRun,
   ): Promise<void> {
-    const agentId = agent.id;
-    const runTurnId = this.runs.getTurnId(agentId);
-    if (runTurnId) {
-      this.logger.warn(
-        { agentId: agent.id, turnId: runTurnId, kind: run.kind },
-        "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
-      );
-      await this.dispatchSessionEvent(agent, {
-        type: "turn_canceled",
-        provider: agent.provider,
-        reason: "interrupted",
-        turnId: runTurnId,
-      });
-    } else if (run.kind === "foreground") {
-      this.logger.warn(
-        { agentId: agent.id, kind: run.kind },
-        "cancelAgentRun: acknowledged pending turn still active after timeout, clearing it",
-      );
-      this.runs.settleForegroundRun(agent.id, run.token);
-      if (agent.pendingTurnClaim !== "replacement") {
-        agent.lifecycle = "idle";
-        this.touchUpdatedAt(agent);
-        this.emitState(agent, { outcome: { type: "turn_canceled" } });
-      }
-    } else {
-      this.logger.warn(
-        { agentId, kind: run.kind },
-        "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
-      );
-      await this.dispatchSessionEvent(agent, {
-        type: "turn_canceled",
-        provider: agent.provider,
-        reason: "interrupted",
-      });
+    if (agent.session.forceInterrupt) {
+      await this.forceInterruptSession(agent.session, agent.id);
     }
-    if (agent.pendingPermissions.size > 0) {
-      this.resolvePendingPermissionsForAgent(agent, agent.provider, undefined, "Interrupted");
-      this.touchUpdatedAt(agent);
-      this.emitState(agent);
-    }
+    await run.settledPromise;
   }
 
   private configureRunForceInterrupt(

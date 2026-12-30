@@ -9996,12 +9996,15 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
   const storage = new AgentStorage(storagePath, logger);
   const allowFirstRunToEnd = deferred<void>();
   const allowSecondRunToEnd = deferred<void>();
+  const interruptAcknowledged = deferred<void>();
 
   class ReplaceRunSession extends TestAgentSession {
+    runStartCount = 0;
+
     override async startTurn(): Promise<{ turnId: string }> {
       this.interrupted = false;
-      const turnId = `turn-${++this.turnIdCounter}`;
-      const turnNum = this.turnIdCounter;
+      const turnNum = ++this.runStartCount;
+      const turnId = `turn-${turnNum}`;
 
       void (async () => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
@@ -10023,13 +10026,15 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
 
     override async interrupt(): Promise<void> {
       this.interrupted = true;
-      allowFirstRunToEnd.resolve();
+      interruptAcknowledged.resolve();
     }
   }
 
+  let session: ReplaceRunSession | undefined;
   class ReplaceRunClient extends TestAgentClient {
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      return new ReplaceRunSession(config);
+      session = new ReplaceRunSession(config);
+      return session;
     }
   }
 
@@ -10072,7 +10077,11 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
   await manager.waitForAgentRunStart(snapshot.id);
 
   const waitPromise = manager.waitForAgentEvent(snapshot.id);
-  const secondRun = await manager.replaceAgentRun(snapshot.id, "second run");
+  const secondRunPromise = manager.replaceAgentRun(snapshot.id, "second run");
+  await interruptAcknowledged.promise;
+  expect(session?.runStartCount).toBe(1);
+  allowFirstRunToEnd.resolve();
+  const secondRun = await secondRunPromise;
   const secondRunDrain = (async () => {
     for await (const _event of secondRun) {
       // Drain replacement run.
