@@ -189,7 +189,6 @@ interface HarnessBinding {
   sessionFile?: string;
   status: (typeof STATUSES)[number];
   agent: string;
-  task?: string;
 }
 
 function parseHarnessBinding(entry: unknown, taskIds: Set<string>): HarnessBinding | undefined {
@@ -198,11 +197,11 @@ function parseHarnessBinding(entry: unknown, taskIds: Set<string>): HarnessBindi
     !exactKeys(
       entry,
       ["taskId", "childId", "attempt", "runtimeId", "status", "agent"],
-      ["sessionFile", "task"],
+      ["sessionFile"],
     )
   )
     return undefined;
-  const { taskId, childId, attempt, runtimeId, sessionFile, status, agent, task } = entry;
+  const { taskId, childId, attempt, runtimeId, sessionFile, status, agent } = entry;
   if (
     !nativeId(taskId, "task", MAX_TASK_ID_LENGTH) ||
     !nativeId(childId, "child", MAX_CHILD_ID_LENGTH) ||
@@ -213,7 +212,6 @@ function parseHarnessBinding(entry: unknown, taskIds: Set<string>): HarnessBindi
     !boundedString(agent, MAX_AGENT_LENGTH) ||
     (sessionFile !== undefined &&
       !(boundedString(sessionFile, MAX_PATH_LENGTH) && sessionFile.startsWith("/"))) ||
-    (task !== undefined && !boundedTask(task)) ||
     taskIds.has(taskId)
   )
     return undefined;
@@ -226,7 +224,6 @@ function parseHarnessBinding(entry: unknown, taskIds: Set<string>): HarnessBindi
     ...(sessionFile === undefined ? {} : { sessionFile: sessionFile as string }),
     status: status as HarnessBinding["status"],
     agent: agent as string,
-    ...(task === undefined ? {} : { task: task as string }),
   };
 }
 
@@ -288,7 +285,6 @@ export function createHarnessSubagentMapper(): (
         previous?.attempt === binding.attempt &&
         previous.status === binding.status &&
         previous.agent === binding.agent &&
-        previous.task === binding.task &&
         previous.sessionFile === binding.sessionFile;
       latest.set(binding.taskId, binding);
       return !unchanged;
@@ -301,11 +297,10 @@ export function createHarnessSubagentMapper(): (
       return [{ id: taskId, file: sessionFile }];
     });
     return {
-      subagents: changed.map(({ taskId, agent, task, status }) => ({
+      subagents: changed.map(({ taskId, agent, status }) => ({
         type: "upsert",
         id: taskId,
         title: agent,
-        description: task,
         toolCallId: null,
         status: providerStatus(status),
       })),

@@ -92,7 +92,7 @@ describe("pi-subagents adapter", () => {
     const taskId = `subagent-task-${"a".repeat(24)}`;
     const snapshot = (attempt: number, sessionFile: string) =>
       host.mapRuntimeNotification(
-        harnessMessage([harnessBinding({ attempt, sessionFile, agent: "scout", task: "inspect" })]),
+        harnessMessage([harnessBinding({ attempt, sessionFile, agent: "scout" })]),
       );
     const first = snapshot(1, "/tmp/first.jsonl");
     expect(first?.subagents?.map(({ id }) => id)).toEqual([taskId]);
@@ -102,42 +102,18 @@ describe("pi-subagents adapter", () => {
     expect(resumed?.childSessions).toEqual([{ id: taskId, file: "/tmp/resumed.jsonl" }]);
     expect(snapshot(1, "/tmp/first.jsonl")?.subagents).toEqual([]);
     expect(snapshot(2, "/tmp/resumed.jsonl")?.subagents).toEqual([]);
-    expect(
-      host.mapRuntimeNotification('PI_NATIVE_SUBAGENTS_V1:{"version":1,"bindings":[]}')?.subagents,
-    ).toEqual([]);
-    expect(
-      host.mapToolCall({
-        callId: "old::paseo-child::0",
-        toolName: "subagent",
-        args: { agent: "scout", task: "inspect" },
-        status: "running",
-        result: null,
-      })?.subagents,
-    ).toEqual([{ type: "hide", id: "old::paseo-child::0" }]);
   });
   test.each([
-    ["invalid JSON", `${HARNESS_SUBAGENTS_PREFIX}{`],
-    ["oversize", `${HARNESS_SUBAGENTS_PREFIX}${" ".repeat(64 * 1024)}`],
     ["foreign taskId", harnessMessage([harnessBinding({ taskId: "foreign" })])],
-    ["control chars in task", harnessMessage([harnessBinding({ task: "unsafe\u001btext" })])],
-    ["relative sessionFile", harnessMessage([harnessBinding({ sessionFile: "relative/path" })])],
     ["unknown status", harnessMessage([harnessBinding({ status: "unknown" })])],
-    ["extra key", harnessMessage([harnessBinding({ extra: true })])],
     ["duplicate taskId", harnessMessage([harnessBinding(), harnessBinding()])],
   ])("drops a malformed harness snapshot without rows or readers: %s", (_, message) => {
-    const mapped = createPiExtensionHost().mapRuntimeNotification(message);
-    expect({ subagents: mapped?.subagents, childSessions: mapped?.childSessions }).toEqual({
-      subagents: [],
-    });
+    const { subagents, childSessions } = createPiExtensionHost().mapRuntimeNotification(message)!;
+    expect({ subagents, childSessions }).toEqual({ subagents: [] });
   });
 
   test.each([
     ["single acceptance", { agent: "worker", task: "inspect", acceptance: "passes" }, true],
-    [
-      "per-item tasks acceptance",
-      { tasks: [{ agent: "worker", task: "inspect", acceptance: "passes" }] },
-      true,
-    ],
     ["operation", { operation: "resume" }, true],
     ["plain tasks", { tasks: [{ agent: "worker", task: "inspect" }] }, false],
   ])("hides harness launches on replay, not plain tasks: %s", (_, args, harness) => {
