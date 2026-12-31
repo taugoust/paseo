@@ -23,6 +23,21 @@ export interface SubagentPresentationCall {
   args: unknown;
   result: PiToolResult;
 }
+// Harness launches carry acceptance (single, or per tasks/chain item) or resume by operation.
+function isHarnessLaunch(args: unknown): boolean {
+  if (typeof args !== "object" || args === null) return false;
+  const record = args as Record<string, unknown>;
+  const hasItemAcceptance = (items: unknown) =>
+    Array.isArray(items) &&
+    items.some((item) => typeof item === "object" && item !== null && "acceptance" in item);
+  return (
+    Object.hasOwn(record, "acceptance") ||
+    record.operation === "resume" ||
+    hasItemAcceptance(record.tasks) ||
+    hasItemAcceptance(record.chain)
+  );
+}
+
 export function projectSubagentToolPresentation(call: SubagentPresentationCall):
   | { managed: true; detail: ToolCallDetail }
   | {
@@ -34,6 +49,7 @@ export function projectSubagentToolPresentation(call: SubagentPresentationCall):
   if (call.toolName !== "subagent") return;
   if (
     /::paseo-child::\d+$/.test(call.callId) ||
+    isHarnessLaunch(call.args) ||
     (typeof call.args === "object" &&
       call.args !== null &&
       "_paseoWorkAgent" in call.args &&

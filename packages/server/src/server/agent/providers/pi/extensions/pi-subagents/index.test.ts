@@ -20,6 +20,19 @@ import { ProviderSubagentStore } from "../../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../../timeline/index.js";
 import { streamPiHistory } from "../../history-mapper.js";
 import { readPiTranscript } from "../../transcript.js";
+import { HARNESS_SUBAGENTS_PREFIX } from "./native-subagent-links.js";
+
+const harnessBinding = (overrides: Record<string, unknown> = {}) => ({
+  taskId: `subagent-task-${"a".repeat(24)}`,
+  childId: `subagent-child-${"b".repeat(24)}`,
+  attempt: 1,
+  runtimeId: "owned",
+  status: "running",
+  agent: "worker",
+  ...overrides,
+});
+const harnessMessage = (bindings: unknown[]) =>
+  HARNESS_SUBAGENTS_PREFIX + JSON.stringify({ version: 2, bindings });
 
 function mapping(toolCall: PiTrackedToolCall, result: PiToolResult) {
   return createPiExtensionHost().mapToolCall({
@@ -74,6 +87,52 @@ function hasCompletedChild(events: AgentStreamEvent[]) {
 }
 
 describe("pi-subagents adapter", () => {
+  test("maps only the canonical worker attempt and ignores stale replay", async () => {
+    const host = createPiExtensionHost();
+    const taskId = `subagent-task-${"a".repeat(24)}`;
+    const snapshot = (attempt: number, sessionFile: string) =>
+      host.mapRuntimeNotification(
+        harnessMessage([harnessBinding({ attempt, sessionFile, agent: "scout" })]),
+      );
+    const first = snapshot(1, "/tmp/first.jsonl");
+    expect(first?.subagents?.map(({ id }) => id)).toEqual([taskId]);
+    expect(first?.childSessions).toEqual([{ id: taskId, file: "/tmp/first.jsonl" }]);
+    const resumed = snapshot(2, "/tmp/resumed.jsonl");
+    // Stream level: remove precedes the upsert, so the replayed transcript lands once.
+    const streamed = resumed!.events.flatMap((event) =>
+      event.type === "provider_subagent" ? [event.event] : [],
+    );
+    expect(streamed.map(({ type, id }) => [type, id])).toEqual([
+      ["remove", taskId],
+      ["upsert", taskId],
+    ]);
+    expect(resumed?.childSessions).toEqual([{ id: taskId, file: "/tmp/resumed.jsonl" }]);
+    expect(snapshot(1, "/tmp/first.jsonl")?.subagents).toEqual([]);
+    expect(snapshot(2, "/tmp/resumed.jsonl")?.subagents).toEqual([]);
+  });
+  test.each([
+    ["unknown status", harnessMessage([harnessBinding({ status: "unknown" })])],
+    ["duplicate taskId", harnessMessage([harnessBinding(), harnessBinding()])],
+  ])("drops a malformed harness snapshot without rows or readers: %s", (_, message) => {
+    const { subagents, childSessions } = createPiExtensionHost().mapRuntimeNotification(message)!;
+    expect({ subagents, childSessions }).toEqual({ subagents: [] });
+  });
+
+  test.each([
+    ["single acceptance", { agent: "worker", task: "inspect", acceptance: "passes" }, true],
+    ["operation", { operation: "resume" }, true],
+    ["plain tasks", { tasks: [{ agent: "worker", task: "inspect" }] }, false],
+  ])("hides harness launches on replay, not plain tasks: %s", (_, args, harness) => {
+    const mapped = createPiExtensionHost().mapToolCall({
+      callId: "harness-call",
+      toolName: "subagent",
+      args,
+      status: "completed",
+      result: null,
+    });
+    expect(mapped?.subagents).toEqual(harness ? [{ type: "hide", id: "harness-call" }] : undefined);
+  });
+
   test("registers a successful resume as a new async attempt without spawn arguments", () => {
     const host = createPiExtensionHost();
     const resumed = host.mapToolCall({

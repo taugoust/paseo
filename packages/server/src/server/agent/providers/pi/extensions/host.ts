@@ -34,6 +34,7 @@ interface Session {
 }
 
 interface Follower {
+  file: string;
   reader: PiChildSessionFollower;
   /** Reads run in order so a final read cannot overtake a tick. */
   pending: Promise<void>;
@@ -187,12 +188,13 @@ export class PiExtensionHost {
     mapping: PiExtensionToolMapping | PiExtensionCustomMapping,
   ): Promise<AgentStreamEvent[]> {
     for (const { id, file } of mapping.childSessions ?? []) {
-      if (!this.followers.has(id)) {
-        this.followers.set(id, {
-          reader: new PiChildSessionFollower(id, file),
-          pending: Promise.resolve(),
-        });
-      }
+      const current = this.followers.get(id);
+      if (file === current?.file) continue;
+      this.followers.set(id, {
+        file,
+        reader: new PiChildSessionFollower(id, file),
+        pending: Promise.resolve(current?.pending),
+      });
     }
     const finished = (mapping.subagents ?? []).flatMap((event) =>
       event.type === "upsert" && event.status && event.status !== "running" ? [event.id] : [],
