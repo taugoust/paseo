@@ -41,6 +41,8 @@ export type ProviderSubagentInputEvent =
       subtitle?: string | null;
       parentSubagentId?: string | null;
       timestamp?: string;
+      /** A new run of an archived child, such as a later attempt, clears archivedAt. */
+      unarchive?: boolean;
     }
   | {
       type: "timeline";
@@ -49,7 +51,9 @@ export type ProviderSubagentInputEvent =
       timestamp?: string;
     }
   | { type: "remove"; id: string }
-  | { type: "hide"; id: string };
+  | { type: "hide"; id: string }
+  /** Archives a listed child, whatever its status, keeping its history. */
+  | { type: "archive"; id: string; timestamp?: string };
 
 export type ProviderSubagentStoreEvent =
   | { type: "upsert"; subagent: ProviderSubagentDescriptor }
@@ -100,6 +104,16 @@ export class ProviderSubagentStore {
       return { type: "remove", parentAgentId, subagentId: event.id };
     }
 
+    if (event.type === "archive") {
+      const timestamp = event.timestamp ?? new Date().toISOString();
+      const subagent = await this.timeline.updateChild(scope, (child) =>
+        child.hidden || !child.descriptor || child.descriptor.archivedAt != null
+          ? null
+          : { ...child.descriptor, archivedAt: timestamp, updatedAt: timestamp },
+      );
+      return subagent ? { type: "upsert", subagent } : null;
+    }
+
     if (event.type === "timeline") {
       const commits = await this.timeline.recordChildEntries(scope, [
         { item: event.item, provider, timestamp: event.timestamp },
@@ -119,8 +133,9 @@ export class ProviderSubagentStore {
     const subagent = await this.timeline.recordChild(scope, (previous) => {
       const timestamp = event.timestamp ?? new Date().toISOString();
       const status = event.status ?? previous?.status ?? "running";
-      // Resuming a child clears archivedAt; late or terminal upserts preserve it.
-      const archivedAt = event.status === "running" ? null : (previous?.archivedAt ?? null);
+      // Resuming a child or a new run of it clears archivedAt; late or terminal upserts keep it.
+      const archivedAt =
+        event.status === "running" || event.unarchive ? null : (previous?.archivedAt ?? null);
       return {
         id: event.id,
         parentAgentId,
