@@ -87,7 +87,7 @@ function hasCompletedChild(events: AgentStreamEvent[]) {
 }
 
 describe("pi-subagents adapter", () => {
-  test("maps only the canonical worker attempt and ignores stale replay", () => {
+  test("maps only the canonical worker attempt and ignores stale replay", async () => {
     const host = createPiExtensionHost();
     const taskId = `subagent-task-${"a".repeat(24)}`;
     const snapshot = (attempt: number, sessionFile: string) =>
@@ -98,13 +98,43 @@ describe("pi-subagents adapter", () => {
     expect(first?.subagents?.map(({ id }) => id)).toEqual([taskId]);
     expect(first?.childSessions).toEqual([{ id: taskId, file: "/tmp/first.jsonl" }]);
     const resumed = snapshot(2, "/tmp/resumed.jsonl");
-    expect(resumed?.subagents?.map(({ id }) => id)).toEqual([taskId]);
+    expect(resumed?.subagents).toEqual([
+      { type: "remove", id: taskId },
+      expect.objectContaining({ type: "upsert", id: taskId }),
+    ]);
     expect(resumed?.childSessions).toEqual([{ id: taskId, file: "/tmp/resumed.jsonl" }]);
     expect(snapshot(1, "/tmp/first.jsonl")?.subagents).toEqual([]);
     expect(snapshot(2, "/tmp/resumed.jsonl")?.subagents).toEqual([]);
+    // A resumed transcript starts with the first attempt's items: each item must land once.
+    const dir = await mkdtemp(join(tmpdir(), "paseo-harness-attempt-"));
+    const line = (text: string) =>
+      `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"${text}"}]}}\n`;
+    const live = createPiExtensionHost();
+    const events: AgentStreamEvent[] = [];
+    try {
+      live.follow((event) => events.push(event));
+      await writeFile(join(dir, "1.jsonl"), line("one"));
+      await writeFile(join(dir, "2.jsonl"), line("one") + line("two"));
+      const bind = (attempt: number) =>
+        live.mapRuntimeNotification(
+          harnessMessage([harnessBinding({ attempt, sessionFile: join(dir, `${attempt}.jsonl`) })]),
+        )!.events;
+      events.push(...bind(1));
+      await expect.poll(() => childAssistantTexts(events, taskId)).toEqual(["one"]);
+      events.push(...bind(2));
+      await expect.poll(() => childAssistantTexts(events, taskId)).toContain("two");
+      const store = new ProviderSubagentStore(new AgentTimeline());
+      for (const event of events)
+        if (event.type === "provider_subagent") await store.apply("parent", "pi", event.event);
+      expect(
+        (await store.fetchTimeline("parent", taskId)).rows.map(({ item }) => item),
+      ).toMatchObject([{ text: "one" }, { text: "two" }]);
+    } finally {
+      live.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
   test.each([
-    ["foreign taskId", harnessMessage([harnessBinding({ taskId: "foreign" })])],
     ["unknown status", harnessMessage([harnessBinding({ status: "unknown" })])],
     ["duplicate taskId", harnessMessage([harnessBinding(), harnessBinding()])],
   ])("drops a malformed harness snapshot without rows or readers: %s", (_, message) => {

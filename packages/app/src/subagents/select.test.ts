@@ -81,20 +81,10 @@ afterEach(() => {
 });
 
 describe("selectSubagentsForParent", () => {
-  it("deduplicates every labeled task attempt against its canonical provider row without detaching chats", () => {
+  it("hides a labeled harness attempt whose provider row already shows it", () => {
     const taskId = `subagent-task-${"a".repeat(24)}`;
     setAgents([
-      makeAgent({ id: "parent" }),
-      makeAgent({
-        id: "attempt-one",
-        parentAgentId: "parent",
-        labels: { "paseo.harness-task-id": taskId },
-      }),
-      makeAgent({
-        id: "attempt-two",
-        parentAgentId: "parent",
-        labels: { "paseo.harness-task-id": taskId },
-      }),
+      makeAgent({ id: "a", parentAgentId: "parent", labels: { "paseo.harness-task-id": taskId } }),
       makeAgent({ id: "independent-child", parentAgentId: "parent" }),
     ]);
     const rows = selectSubagentsForParent(

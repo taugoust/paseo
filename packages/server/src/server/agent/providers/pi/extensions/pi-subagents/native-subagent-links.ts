@@ -271,6 +271,7 @@ export function createHarnessSubagentMapper(): (
     if (bindings === undefined) return undefined;
     // A claimed but invalid protocol marker is deliberately swallowed, never shown as user text.
     if (bindings === null) return { subagents: [] };
+    const replaced = new Set<string>();
     const changed = bindings.filter((binding) => {
       const previous = latest.get(binding.taskId);
       if (
@@ -281,6 +282,12 @@ export function createHarnessSubagentMapper(): (
             binding.status === "running"))
       )
         return false;
+      if (
+        previous?.sessionFile &&
+        binding.sessionFile &&
+        previous.sessionFile !== binding.sessionFile
+      )
+        replaced.add(binding.taskId);
       const unchanged =
         previous?.attempt === binding.attempt &&
         previous.status === binding.status &&
@@ -297,13 +304,18 @@ export function createHarnessSubagentMapper(): (
       return [{ id: taskId, file: sessionFile }];
     });
     return {
-      subagents: changed.map(({ taskId, agent, status }) => ({
-        type: "upsert",
-        id: taskId,
-        title: agent,
-        toolCallId: null,
-        status: providerStatus(status),
-      })),
+      // A resumed attempt's transcript starts with the previous one's, which its new reader replays
+      // from byte 0. Removing the child first clears its history so each item lands once.
+      subagents: changed.flatMap(({ taskId, agent, status }) => {
+        const upsert = {
+          type: "upsert" as const,
+          id: taskId,
+          title: agent,
+          toolCallId: null,
+          status: providerStatus(status),
+        };
+        return replaced.has(taskId) ? [{ type: "remove" as const, id: taskId }, upsert] : [upsert];
+      }),
       childSessions,
     };
   };
