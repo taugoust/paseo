@@ -784,12 +784,20 @@ for (const backend of ["tmux", "herdr"]) {
       );
     const { AgentManager } = await load("agent-manager.js");
     const { AgentStorage } = await load("agent-storage.js");
+    const { agentStorageSchema } = await load("agent-storage-table.js");
+    const { openDaemonDatabase } = await load("../database/index.js");
     const { archiveAgentCommand } = await load("lifecycle-command.js");
     const { default: pino } = await import(
       pathToFileURL(path.join(install, "node_modules/pino/pino.js")).href
     );
     const logger = pino({ enabled: false });
-    const storage = new AgentStorage(path.join(f.home, "agents"), logger);
+    const database = openDaemonDatabase({
+      path: path.join(f.home, "paseo.db"),
+      modules: [agentStorageSchema],
+      logger,
+    });
+    const storage = new AgentStorage(path.join(f.home, "agents"), logger, { database });
+    await storage.initialize();
     let reconciliation;
     const manager = new AgentManager({
       clients: {},
@@ -809,6 +817,7 @@ for (const backend of ["tmux", "herdr"]) {
     t.after(async () => {
       f.topology.stop();
       await storage.flush();
+      database.close();
     });
     await f.topology.start();
     f.topology.stop();

@@ -59,6 +59,7 @@ async function fixture(t) {
   const workspaceRegistry = {
     get: async (id) => records.get(id) ?? null,
     listAll: async () => [...records.values()],
+    listUntrusted: async () => [...records.values()].filter((record) => record.untrustedSource),
     upsert: async (record) => {
       if (fault.registry) throw new Error("registry fault");
       writes.push(structuredClone(record));

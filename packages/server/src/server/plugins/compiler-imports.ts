@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ImportKind } from "esbuild";
 import type { Node, NamedImportBindings, NamedExportBindings } from "typescript";
 
@@ -8,10 +9,17 @@ const nodeRequire = createRequire(import.meta.url);
 
 export type PluginImportKind = ImportKind | "type-reference";
 
+const HOST_SHARED_TYPE_MODULES = new Set(["@getpaseo/highlight"]);
+
 interface ModuleImport {
   specifier: string;
   kind: PluginImportKind;
   typeOnly: boolean;
+}
+
+interface ResolvedPluginImport {
+  filePath: string;
+  isExternalLibraryImport: boolean;
 }
 
 // Keep the TypeScript compiler off daemon startup. esbuild erases these edges, so
@@ -39,21 +47,40 @@ export function createPluginImportReader(directory: string) {
   };
   const cache = ts.createModuleResolutionCache(directory, (file) => file, options);
   return {
-    resolve(specifier: string, importer: string, kind: PluginImportKind): string | undefined {
-      const resolved =
+    resolve(
+      specifier: string,
+      importer: string,
+      kind: PluginImportKind,
+    ): ResolvedPluginImport | undefined {
+      const resolve = (containingFile: string) =>
         kind === "type-reference"
-          ? ts.resolveTypeReferenceDirective(specifier, importer, options, ts.sys)
-              .resolvedTypeReferenceDirective?.resolvedFileName
+          ? ts.resolveTypeReferenceDirective(specifier, containingFile, options, ts.sys)
+              .resolvedTypeReferenceDirective
           : ts.resolveModuleName(
               specifier,
-              importer,
+              containingFile,
               options,
               ts.sys,
               cache,
               undefined,
               kind === "require-call" ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
-            ).resolvedModule?.resolvedFileName;
-      return resolved ? realpathSync.native(resolved) : undefined;
+            ).resolvedModule;
+      // Resolve plugin-local imports against its tsconfig, then resolve approved bundled
+      // helpers from the host package tree so external plugins need no installed SDK copy.
+      const resolved =
+        resolve(importer) ??
+        (HOST_SHARED_TYPE_MODULES.has(specifier)
+          ? resolve(fileURLToPath(import.meta.url))
+          : undefined);
+      if (!resolved?.resolvedFileName) return undefined;
+      return {
+        filePath: realpathSync.native(resolved.resolvedFileName),
+        isExternalLibraryImport:
+          kind === "type-reference"
+            ? false
+            : (("isExternalLibraryImport" in resolved && resolved.isExternalLibraryImport) ??
+              false),
+      };
     },
     read(file: string): ModuleImport[] {
       const source = ts.createSourceFile(

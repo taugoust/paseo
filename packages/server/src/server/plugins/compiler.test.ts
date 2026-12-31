@@ -1,6 +1,6 @@
 import { execFile, fork, type ForkOptions } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { runInNewContext } from "node:vm";
+import { runInNewContext, runInThisContext } from "node:vm";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
+import { piPresentationPurityError } from "./compiler-build.js";
 import {
   PluginCompiler,
   compilePlugin,
@@ -29,6 +30,16 @@ afterEach(async () => {
         rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
       ),
   );
+});
+
+describe("bundled Pi presentation purity", () => {
+  it("rejects ambient I/O and dynamic loading while accepting pure source", () => {
+    expect(piPresentationPurityError("export const label = 'tool';")).toBeNull();
+    expect(piPresentationPurityError("export const cwd = process.cwd();")).toContain("process");
+    expect(piPresentationPurityError("export const load = () => import('./other.js');")).toContain(
+      "Dynamic loading",
+    );
+  });
 });
 
 describe("asar esbuild binary resolution", () => {
@@ -264,7 +275,7 @@ export default function contribute() {
     const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
     expect(clientBundle).not.toBeNull();
     const externalModules: string[] = [];
-    const bundle = runInNewContext(clientBundle!) as (
+    const bundle = runInThisContext(clientBundle!) as (
       requireModule: (specifier: string) => never,
     ) => { default: () => { sourceKeyword: boolean; diffKeyword: boolean } };
     const compiledPlugin = bundle((specifier) => {
@@ -274,6 +285,15 @@ export default function contribute() {
 
     expect(compiledPlugin.default()).toEqual({ sourceKeyword: true, diffKeyword: true });
     expect(externalModules).toEqual([]);
+  });
+
+  it("keeps the Pi presentation importer boundary exact", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      entries.client,
+      'import { parseToolCall } from "@getpaseo/server/pi-tool-presentation/internal"; export default parseToolCall;',
+    );
+    await expect(compilePlugin(entries)).rejects.toThrow("server-private module");
   });
 
   it.each(["@getpaseo/plugin/shared/private", "@getpaseo/plugin/shared/../server"])(
@@ -754,6 +774,21 @@ export default function contribute(client) {
     const { clientBundle } = await compilePlugin(entries);
     expect(clientBundle).not.toContain("async function contribute");
     expect(clientBundle).toContain("__async");
+  });
+
+  it("lowers classes in client bundles for Hermes", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      entries.client,
+      `class PluginState { constructor() { this.value = 1; } }
+export default function contribute(client) {
+  client.addCommandCenterItem({ id: String(new PluginState().value), title: "Open", context: "global", onSelect() {} });
+  return () => undefined;
+}`,
+    );
+    const { clientBundle } = await compilePlugin(entries);
+    expect(clientBundle).not.toContain("class PluginState");
+    expect(clientBundle).toContain("PluginState");
   });
 
   it("reduces client bytes while preserving registration and leaving server output readable", async () => {
@@ -1400,9 +1435,11 @@ it("preserves filesystem error metadata for a missing entry", async () => {
 it("forks the compiler worker with windowsHide enabled", async () => {
   const entries = await createSplitPlugin();
   const observedOptions: Array<ForkOptions | undefined> = [];
-  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
-    observedOptions.push(options);
-    return fork(modulePath, args, options);
+  const isolatedCompiler = new PluginCompiler({
+    forkWorker: (modulePath, args, options) => {
+      observedOptions.push(options);
+      return fork(modulePath, args, options);
+    },
   });
 
   const { clientBundle } = await isolatedCompiler.run({

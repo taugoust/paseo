@@ -87,12 +87,6 @@ while (pending.length) {
     copyDeclarations(packageDirectory);
   }
   const files = licenseFiles(packageDirectory);
-  if (
-    item.name === "@getpaseo/highlight" &&
-    existsSync(join(packageDirectory, "src/astro/LICENSE"))
-  ) {
-    files.push("src/astro/LICENSE");
-  }
   if (files.length === 0)
     throw new Error(`No license texts found for ${manifest.name}@${manifest.version}`);
   const packageOutput = `${manifest.name.replaceAll("/", "__")}@${manifest.version}`;
@@ -119,11 +113,42 @@ while (pending.length) {
 
 const paseoLicense = join(sourceRoot, "LICENSE");
 if (!existsSync(paseoLicense)) throw new Error("Missing Paseo Apache license text");
+const vendoredLicenses = [
+  {
+    name: "astro",
+    source: "packages/app/src/file-panels/source/editor/language/grammars/astro/LICENSE",
+    output: "ASTRO-MIT.txt",
+  },
+  {
+    name: "hcl",
+    source: "packages/app/src/file-panels/source/editor/language/grammars/hcl/LICENSE",
+    output: "HCL-MIT.txt",
+  },
+];
 mkdirSync(destination, { recursive: true });
 copyFileSync(paseoLicense, join(destination, "PASEO-APACHE-2.0.txt"));
-copyFileSync(join(highlightDir, "src/astro/LICENSE"), join(destination, "ASTRO-MIT.txt"));
+for (const item of vendoredLicenses) {
+  const source = join(sourceRoot, item.source);
+  if (!existsSync(source)) throw new Error(`Missing vendored ${item.name} license text: ${source}`);
+  copyFileSync(source, join(destination, item.output));
+}
 writeFileSync(
   join(destination, "licenses.json"),
-  `${JSON.stringify({ root: "@getpaseo/highlight", packages }, null, 2)}\n`,
+  `${JSON.stringify(
+    {
+      root: "@getpaseo/highlight",
+      packages,
+      vendoredLicenses: vendoredLicenses.map(({ name, source, output }) => ({
+        name,
+        license: "MIT",
+        source,
+        file: output,
+      })),
+    },
+    null,
+    2,
+  )}\n`,
 );
-console.log(`Copied license texts for ${packages.length} highlight packages`);
+console.log(
+  `Copied license texts for ${packages.length} highlight packages and ${vendoredLicenses.length} vendored grammars`,
+);
