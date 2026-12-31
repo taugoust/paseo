@@ -192,7 +192,7 @@ export const piSubagents: PiExtension = {
         rawArgs.data.async === false &&
         Boolean(rawArgs.data.workflowScript || rawArgs.data.workflow);
       const projected = projectSubagentToolPresentation(call);
-      if (!workflow && (!projected || projected.managed)) return undefined;
+      if (projected?.managed || (!workflow && !projected)) return undefined;
       const args = {
         data: workflow
           ? {

@@ -288,6 +288,11 @@ describe("pi-subagents adapter", () => {
   test.each([
     ["single acceptance", { agent: "worker", task: "inspect", acceptance: "passes" }, true],
     ["operation", { operation: "resume" }, true],
+    [
+      "workflow carrying Work Agent ownership",
+      { workflowScript: "return await runs.all([])", async: false, _paseoWorkAgent: true },
+      true,
+    ],
     ["plain tasks", { tasks: [{ agent: "worker", task: "inspect" }] }, false],
   ])("hides harness launches on replay, not plain tasks: %s", (_, args, harness) => {
     const mapped = createPiExtensionHost().mapToolCall({
