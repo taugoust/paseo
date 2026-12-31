@@ -96,7 +96,10 @@ import {
   type PiExtensionEventOutput,
 } from "./extensions/index.js";
 import type { PiPermissionResponseOrigin } from "./extensions/contract.js";
-import { NATIVE_SUBAGENTS_PREFIX } from "./extensions/pi-subagents/native-subagent-links.js";
+import {
+  HARNESS_SUBAGENTS_PREFIX,
+  NATIVE_SUBAGENTS_PREFIX,
+} from "./extensions/pi-subagents/native-subagent-links.js";
 import { parsePiBackgroundWorkSnapshot } from "./background-work.js";
 import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 import {
@@ -2785,6 +2788,7 @@ export class PiRpcAgentSession implements AgentSession {
     message: string,
   ): void {
     if (message.startsWith(NATIVE_SUBAGENTS_PREFIX)) return;
+    if (message.startsWith(HARNESS_SUBAGENTS_PREFIX)) return;
     const extensionMapping = this.extensionHost.mapRuntimeNotification(message);
     if (extensionMapping) {
       this.emitExtensionOutput(extensionMapping, this.currentTurnIdForEvent());
@@ -2839,6 +2843,8 @@ export class PiRpcAgentSession implements AgentSession {
     if (message.startsWith("PI_BACKGROUND_WORK_V1:")) return true;
     if (event.method === "paseo_native_subagents") {
       if (message.startsWith(NATIVE_SUBAGENTS_PREFIX))
+        this.emitExtensionOutput(this.extensionHost.mapRuntimeNotification(message));
+      if (message.startsWith(HARNESS_SUBAGENTS_PREFIX))
         this.emitExtensionOutput(this.extensionHost.mapRuntimeNotification(message));
       return true;
     }

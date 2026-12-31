@@ -178,3 +178,145 @@ export function createNativeSubagentMapper(
     return { subagents: bindings.map(({ id }) => ({ type: "hide", id })) };
   };
 }
+
+export const HARNESS_SUBAGENTS_PREFIX = "PI_HARNESS_SUBAGENTS_V2:";
+
+interface HarnessBinding {
+  taskId: string;
+  childId: string;
+  attempt: number;
+  runtimeId: string | null;
+  sessionFile?: string;
+  status: (typeof STATUSES)[number];
+  agent: string;
+}
+
+function parseHarnessBinding(entry: unknown, taskIds: Set<string>): HarnessBinding | undefined {
+  if (
+    !isRecord(entry) ||
+    !exactKeys(
+      entry,
+      ["taskId", "childId", "attempt", "runtimeId", "status", "agent"],
+      ["sessionFile"],
+    )
+  )
+    return undefined;
+  const { taskId, childId, attempt, runtimeId, sessionFile, status, agent } = entry;
+  if (
+    !nativeId(taskId, "task", MAX_TASK_ID_LENGTH) ||
+    !nativeId(childId, "child", MAX_CHILD_ID_LENGTH) ||
+    !Number.isSafeInteger(attempt) ||
+    (attempt as number) < 1 ||
+    (runtimeId !== null && !boundedString(runtimeId, MAX_RUNTIME_ID_LENGTH)) ||
+    !STATUSES.includes(status as HarnessBinding["status"]) ||
+    !boundedString(agent, MAX_AGENT_LENGTH) ||
+    (sessionFile !== undefined &&
+      !(boundedString(sessionFile, MAX_PATH_LENGTH) && sessionFile.startsWith("/"))) ||
+    taskIds.has(taskId)
+  )
+    return undefined;
+  taskIds.add(taskId);
+  return {
+    taskId,
+    childId,
+    attempt: attempt as number,
+    runtimeId: runtimeId as string | null,
+    ...(sessionFile === undefined ? {} : { sessionFile: sessionFile as string }),
+    status: status as HarnessBinding["status"],
+    agent: agent as string,
+  };
+}
+
+function parseHarnessPayload(message: string): HarnessBinding[] | undefined | null {
+  if (!message.startsWith(HARNESS_SUBAGENTS_PREFIX)) return undefined;
+  if (message.length > MAX_MESSAGE_LENGTH) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(message.slice(HARNESS_SUBAGENTS_PREFIX.length));
+  } catch {
+    return null;
+  }
+  if (
+    !isRecord(raw) ||
+    !exactKeys(raw, ["version", "bindings"]) ||
+    raw.version !== 2 ||
+    !Array.isArray(raw.bindings) ||
+    raw.bindings.length > MAX_BINDINGS
+  )
+    return null;
+  const taskIds = new Set<string>();
+  const bindings: HarnessBinding[] = [];
+  for (const entry of raw.bindings) {
+    const binding = parseHarnessBinding(entry, taskIds);
+    if (!binding) return null;
+    bindings.push(binding);
+  }
+  return bindings;
+}
+
+function providerStatus(status: HarnessBinding["status"]) {
+  if (status === "cancelled") return "canceled" as const;
+  if (status === "lost") return "failed" as const;
+  return status;
+}
+
+/** Map the bridge's task-keyed worker snapshot: one row per canonical attempt, one reader per attempt transcript. */
+export function createHarnessSubagentMapper(): (
+  message: string,
+) => PiExtensionCustomMapping | undefined {
+  const latest = new Map<string, HarnessBinding>();
+  const readers = new Set<string>();
+  return (message) => {
+    const bindings = parseHarnessPayload(message);
+    if (bindings === undefined) return undefined;
+    // A claimed but invalid protocol marker is deliberately swallowed, never shown as user text.
+    if (bindings === null) return { subagents: [] };
+    const replaced = new Set<string>();
+    const changed = bindings.filter((binding) => {
+      const previous = latest.get(binding.taskId);
+      if (
+        previous &&
+        (binding.attempt < previous.attempt ||
+          (binding.attempt === previous.attempt &&
+            previous.status !== "running" &&
+            binding.status === "running"))
+      )
+        return false;
+      if (
+        previous?.sessionFile &&
+        binding.sessionFile &&
+        previous.sessionFile !== binding.sessionFile
+      )
+        replaced.add(binding.taskId);
+      const unchanged =
+        previous?.attempt === binding.attempt &&
+        previous.status === binding.status &&
+        previous.agent === binding.agent &&
+        previous.sessionFile === binding.sessionFile;
+      latest.set(binding.taskId, binding);
+      return !unchanged;
+    });
+    const childSessions = changed.flatMap(({ taskId, attempt, sessionFile }) => {
+      if (!sessionFile) return [];
+      const key = JSON.stringify([taskId, attempt, sessionFile]);
+      if (readers.has(key)) return [];
+      readers.add(key);
+      return [{ id: taskId, file: sessionFile }];
+    });
+    return {
+      // A resumed attempt's transcript starts with the previous one's, which its new reader replays
+      // from byte 0. Removing the child first clears its history so each item lands once.
+      subagents: changed.flatMap(({ taskId, agent, status }) => {
+        const upsert = {
+          type: "upsert" as const,
+          id: taskId,
+          title: agent,
+          toolCallId: null,
+          status: providerStatus(status),
+        };
+        return replaced.has(taskId) ? [{ type: "remove" as const, id: taskId }, upsert] : [upsert];
+      }),
+      childSessions,
+    };
+  };
+}
