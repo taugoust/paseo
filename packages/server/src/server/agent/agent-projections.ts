@@ -287,14 +287,20 @@ function buildStoredRuntimeInfo(record: StoredAgentRecord): AgentRuntimeInfo | u
   return runtimeInfo;
 }
 
-/** The wire carries `internal` and `background` only when set. */
+/**
+ * The wire carries `internal` and `background` only when set. A Pi harness worker's own agent is
+ * background: its parent lists it as the harness row for the same task, and a client that doesn't
+ * merge the two would show the worker twice.
+ */
 function visibilityFlags(agent: {
   internal?: boolean;
   background?: boolean;
+  labels?: Record<string, string> | null;
 }): Pick<AgentSnapshotPayload, "internal" | "background"> {
+  const harnessWorker = Boolean(agent.labels?.["paseo.harness-task-id"]);
   return {
     ...(agent.internal ? { internal: true } : {}),
-    ...(agent.background ? { background: true } : {}),
+    ...(agent.background || harnessWorker ? { background: true } : {}),
   };
 }
 
