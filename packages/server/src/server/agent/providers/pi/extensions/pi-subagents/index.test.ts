@@ -190,6 +190,32 @@ describe("pi-subagents adapter", () => {
         host.close();
       }
     });
+
+    test("a later attempt that already finished un-archives its row", async () => {
+      const { host, store } = await reapedAndStored(new AgentTimeline());
+      try {
+        // Attempt 2 ran and finished while the bridge was detached, so it arrives terminal.
+        const later = harnessBinding({
+          attempt: 2,
+          status: "completed",
+          sessionFile: "/tmp/reaped.jsonl",
+        });
+        await apply(store, host.mapRuntimeNotification(harnessMessage([later])));
+        expect(await listed(store)).toEqual([
+          { id: task("a"), status: "completed", archived: false },
+          { id: task("c"), status: "running", archived: false },
+        ]);
+        // A late terminal update for the same attempt leaves a later archive alone.
+        await apply(store, host.mapRuntimeNotification(harnessMessage([], [task("a")])));
+        await apply(
+          store,
+          host.mapRuntimeNotification(harnessMessage([{ ...later, status: "failed" }])),
+        );
+        expect(await listed(store)).toEqual([{ id: task("c"), status: "running", archived: false }]);
+      } finally {
+        host.close();
+      }
+    });
   });
   test.each([
     ["unknown status", harnessMessage([harnessBinding({ status: "unknown" })])],

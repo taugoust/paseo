@@ -41,6 +41,8 @@ export type ProviderSubagentInputEvent =
       subtitle?: string | null;
       parentSubagentId?: string | null;
       timestamp?: string;
+      /** A new run of an archived child, such as a later attempt, clears archivedAt. */
+      unarchive?: boolean;
     }
   | {
       type: "timeline";
@@ -131,8 +133,9 @@ export class ProviderSubagentStore {
     const subagent = await this.timeline.recordChild(scope, (previous) => {
       const timestamp = event.timestamp ?? new Date().toISOString();
       const status = event.status ?? previous?.status ?? "running";
-      // Resuming a child clears archivedAt; late or terminal upserts preserve it.
-      const archivedAt = event.status === "running" ? null : (previous?.archivedAt ?? null);
+      // Resuming a child or a new run of it clears archivedAt; late or terminal upserts keep it.
+      const archivedAt =
+        event.status === "running" || event.unarchive ? null : (previous?.archivedAt ?? null);
       return {
         id: event.id,
         parentAgentId,

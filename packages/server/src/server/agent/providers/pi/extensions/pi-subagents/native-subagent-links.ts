@@ -291,8 +291,10 @@ export function createHarnessSubagentMapper(): (
     if (payload === null) return { subagents: [] };
     const { bindings, reaped } = payload;
     const replaced = new Set<string>();
+    const laterAttempts = new Set<string>();
     const changed = bindings.filter((binding) => {
       const previous = latest.get(binding.taskId);
+      if (previous && binding.attempt > previous.attempt) laterAttempts.add(binding.taskId);
       if (
         previous &&
         (binding.attempt < previous.attempt ||
@@ -333,6 +335,8 @@ export function createHarnessSubagentMapper(): (
             title: agent,
             toolCallId: null,
             status: providerStatus(status),
+            // A later attempt un-archives its row even if it already finished.
+            ...(laterAttempts.has(taskId) ? { unarchive: true } : {}),
           };
           return replaced.has(taskId)
             ? [{ type: "remove" as const, id: taskId }, upsert]
