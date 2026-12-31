@@ -127,11 +127,7 @@ class CompilerSlot {
   }
 
   async close(): Promise<void> {
-    if (this.worker) {
-      // The caller is waiting for the exit, so the event loop has to stay alive for it.
-      this.worker.child.ref();
-      this.stopWorker(this.worker);
-    }
+    if (this.worker) this.stopWorker(this.worker);
     await this.stopping;
   }
 
@@ -161,6 +157,9 @@ class CompilerSlot {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
     this.stopping = worker.exited;
+    // Keep the event loop alive until the retiring worker exits. A queued run
+    // can be waiting on this promise before it has a replacement worker to ref.
+    worker.child.ref();
     // Close IPC so the compiler can finish any in-flight work and exit. Its
     // pipes close with it, ending esbuild's service.
     if (worker.child.connected) worker.child.disconnect();
