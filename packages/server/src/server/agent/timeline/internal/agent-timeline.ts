@@ -308,6 +308,23 @@ export class AgentTimeline {
     });
   }
 
+  /**
+   * Stores the descriptor `update` derives from an existing child. An absent or retired child,
+   * or one `update` returns null for, is left as it is and resolves null.
+   */
+  updateChild(
+    scope: TimelineScope,
+    update: (child: TimelineChild) => ProviderSubagentDescriptor | null,
+  ): Promise<ProviderSubagentDescriptor | null> {
+    return this.run(scope, async () => {
+      const child = await this.backendFor(scope).child(scope);
+      if (!child || child.retired) return null;
+      const descriptor = update(child);
+      if (descriptor) await this.backendFor(scope).setChild(scope, descriptor);
+      return descriptor;
+    });
+  }
+
   setChildHidden(scope: TimelineScope, hidden: boolean): Promise<void> {
     return this.run(scope, () => this.backendFor(scope).setChildHidden(scope, hidden));
   }

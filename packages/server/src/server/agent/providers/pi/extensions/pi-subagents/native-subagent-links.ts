@@ -227,7 +227,13 @@ function parseHarnessBinding(entry: unknown, taskIds: Set<string>): HarnessBindi
   };
 }
 
-function parseHarnessPayload(message: string): HarnessBinding[] | undefined | null {
+interface HarnessPayload {
+  bindings: HarnessBinding[];
+  /** Task IDs whose workers were reaped. Bridges never also bind them in the same payload. */
+  reaped: string[];
+}
+
+function parseHarnessPayload(message: string): HarnessPayload | undefined | null {
   if (!message.startsWith(HARNESS_SUBAGENTS_PREFIX)) return undefined;
   if (message.length > MAX_MESSAGE_LENGTH) return null;
   let raw: unknown;
@@ -238,10 +244,11 @@ function parseHarnessPayload(message: string): HarnessBinding[] | undefined | nu
   }
   if (
     !isRecord(raw) ||
-    !exactKeys(raw, ["version", "bindings"]) ||
+    !exactKeys(raw, ["version", "bindings"], ["reaped"]) ||
     raw.version !== 2 ||
     !Array.isArray(raw.bindings) ||
-    raw.bindings.length > MAX_BINDINGS
+    raw.bindings.length > MAX_BINDINGS ||
+    (raw.reaped !== undefined && (!Array.isArray(raw.reaped) || raw.reaped.length > MAX_BINDINGS))
   )
     return null;
   const taskIds = new Set<string>();
@@ -251,7 +258,13 @@ function parseHarnessPayload(message: string): HarnessBinding[] | undefined | nu
     if (!binding) return null;
     bindings.push(binding);
   }
-  return bindings;
+  const reaped: string[] = [];
+  for (const taskId of (raw.reaped as unknown[] | undefined) ?? []) {
+    if (!nativeId(taskId, "task", MAX_TASK_ID_LENGTH) || taskIds.has(taskId)) return null;
+    taskIds.add(taskId);
+    reaped.push(taskId);
+  }
+  return { bindings, reaped };
 }
 
 function providerStatus(status: HarnessBinding["status"]) {
@@ -260,17 +273,23 @@ function providerStatus(status: HarnessBinding["status"]) {
   return status;
 }
 
-/** Map the bridge's task-keyed worker snapshot: one row per canonical attempt, one reader per attempt transcript. */
+/**
+ * Map the bridge's task-keyed worker snapshot: one row per canonical attempt, one reader per
+ * attempt transcript. A reaped task's row is archived with its history. Rows outlive the bridge
+ * connection and the daemon, so the bridge names reaped tasks again on every attachment; the
+ * store ignores rows it does not hold or has archived. A later running attempt un-archives.
+ */
 export function createHarnessSubagentMapper(): (
   message: string,
 ) => PiExtensionCustomMapping | undefined {
   const latest = new Map<string, HarnessBinding>();
   const readers = new Set<string>();
   return (message) => {
-    const bindings = parseHarnessPayload(message);
-    if (bindings === undefined) return undefined;
+    const payload = parseHarnessPayload(message);
+    if (payload === undefined) return undefined;
     // A claimed but invalid protocol marker is deliberately swallowed, never shown as user text.
-    if (bindings === null) return { subagents: [] };
+    if (payload === null) return { subagents: [] };
+    const { bindings, reaped } = payload;
     const replaced = new Set<string>();
     const changed = bindings.filter((binding) => {
       const previous = latest.get(binding.taskId);
@@ -304,18 +323,23 @@ export function createHarnessSubagentMapper(): (
       return [{ id: taskId, file: sessionFile }];
     });
     return {
-      // A resumed attempt's transcript starts with the previous one's, which its new reader replays
-      // from byte 0. Removing the child first clears its history so each item lands once.
-      subagents: changed.flatMap(({ taskId, agent, status }) => {
-        const upsert = {
-          type: "upsert" as const,
-          id: taskId,
-          title: agent,
-          toolCallId: null,
-          status: providerStatus(status),
-        };
-        return replaced.has(taskId) ? [{ type: "remove" as const, id: taskId }, upsert] : [upsert];
-      }),
+      subagents: [
+        // A resumed attempt's transcript starts with the previous one's, which its new reader
+        // replays from byte 0. Removing the child first clears its history so each item lands once.
+        ...changed.flatMap(({ taskId, agent, status }) => {
+          const upsert = {
+            type: "upsert" as const,
+            id: taskId,
+            title: agent,
+            toolCallId: null,
+            status: providerStatus(status),
+          };
+          return replaced.has(taskId)
+            ? [{ type: "remove" as const, id: taskId }, upsert]
+            : [upsert];
+        }),
+        ...reaped.map((id) => ({ type: "archive" as const, id })),
+      ],
       childSessions,
     };
   };

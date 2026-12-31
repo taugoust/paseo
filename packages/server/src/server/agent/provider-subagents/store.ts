@@ -49,7 +49,9 @@ export type ProviderSubagentInputEvent =
       timestamp?: string;
     }
   | { type: "remove"; id: string }
-  | { type: "hide"; id: string };
+  | { type: "hide"; id: string }
+  /** Archives a listed child, whatever its status, keeping its history. */
+  | { type: "archive"; id: string; timestamp?: string };
 
 export type ProviderSubagentStoreEvent =
   | { type: "upsert"; subagent: ProviderSubagentDescriptor }
@@ -98,6 +100,16 @@ export class ProviderSubagentStore {
     if (event.type === "hide") {
       await this.timeline.setChildHidden(scope, true);
       return { type: "remove", parentAgentId, subagentId: event.id };
+    }
+
+    if (event.type === "archive") {
+      const timestamp = event.timestamp ?? new Date().toISOString();
+      const subagent = await this.timeline.updateChild(scope, (child) =>
+        child.hidden || !child.descriptor || child.descriptor.archivedAt != null
+          ? null
+          : { ...child.descriptor, archivedAt: timestamp, updatedAt: timestamp },
+      );
+      return subagent ? { type: "upsert", subagent } : null;
     }
 
     if (event.type === "timeline") {

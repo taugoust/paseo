@@ -31,8 +31,8 @@ const harnessBinding = (overrides: Record<string, unknown> = {}) => ({
   agent: "worker",
   ...overrides,
 });
-const harnessMessage = (bindings: unknown[]) =>
-  HARNESS_SUBAGENTS_PREFIX + JSON.stringify({ version: 2, bindings });
+const harnessMessage = (bindings: unknown[], reaped?: unknown[]) =>
+  HARNESS_SUBAGENTS_PREFIX + JSON.stringify({ version: 2, bindings, reaped });
 
 function mapping(toolCall: PiTrackedToolCall, result: PiToolResult) {
   return createPiExtensionHost().mapToolCall({
@@ -110,9 +110,92 @@ describe("pi-subagents adapter", () => {
     expect(snapshot(1, "/tmp/first.jsonl")?.subagents).toEqual([]);
     expect(snapshot(2, "/tmp/resumed.jsonl")?.subagents).toEqual([]);
   });
+  describe("reaped harness workers", () => {
+    const task = (digit: string) => `subagent-task-${digit.repeat(24)}`;
+    const reaped = harnessBinding({ status: "completed", sessionFile: "/tmp/reaped.jsonl" });
+    const kept = harnessBinding({ taskId: task("c"), childId: `subagent-child-${"d".repeat(24)}` });
+    type Event = Parameters<ProviderSubagentStore["apply"]>[2];
+    const apply = async (store: ProviderSubagentStore, mapped?: { subagents?: Event[] }) => {
+      for (const event of mapped?.subagents ?? []) await store.apply("parent", "pi", event);
+    };
+    const listed = async (store: ProviderSubagentStore, includeArchived = false) =>
+      (await store.list("parent", { includeArchived })).map(({ id, status, archivedAt }) => ({
+        id,
+        status,
+        archived: archivedAt != null,
+      }));
+    async function reapedAndStored(timeline: AgentTimeline) {
+      const host = createPiExtensionHost();
+      const store = new ProviderSubagentStore(timeline);
+      await apply(store, host.mapRuntimeNotification(harnessMessage([reaped, kept])));
+      await store.apply("parent", "pi", {
+        type: "timeline",
+        id: task("a"),
+        item: { type: "assistant_message", text: "Retained evidence" },
+      });
+      const mapped = host.mapRuntimeNotification(harnessMessage([], [task("a")]));
+      expect(mapped?.subagents).toEqual([{ type: "archive", id: task("a") }]);
+      expect(mapped?.childSessions).toEqual([]);
+      await apply(store, mapped);
+      return { host, store };
+    }
+
+    test("archives a reaped worker's row with its history, also for an earlier daemon's rows", async () => {
+      const timeline = new AgentTimeline();
+      const { host, store } = await reapedAndStored(timeline);
+      host.close();
+      expect(await listed(store)).toEqual([{ id: task("c"), status: "running", archived: false }]);
+      expect(await listed(store, true)).toContainEqual({
+        id: task("a"),
+        status: "completed",
+        archived: true,
+      });
+      expect((await store.fetchTimeline("parent", task("a"))).rows).toMatchObject([
+        { item: { type: "assistant_message", text: "Retained evidence" } },
+      ]);
+
+      // A restarted daemon holds the stored rows but none of the mapper's memory, and bridges
+      // name reaped tasks again on every attachment.
+      const restartedHost = createPiExtensionHost();
+      const restarted = new ProviderSubagentStore(timeline);
+      try {
+        const again = restartedHost.mapRuntimeNotification(
+          harnessMessage([], [task("a"), task("c"), task("f")]),
+        );
+        const updates: Array<string | null> = [];
+        for (const event of again?.subagents ?? [])
+          updates.push((await restarted.apply("parent", "pi", event))?.type ?? null);
+        // Only the running row still listed changes; archived and unknown rows stay as they are.
+        expect(updates).toEqual([null, "upsert", null]);
+        expect(await listed(restarted)).toEqual([]);
+      } finally {
+        restartedHost.close();
+      }
+    });
+
+    test("a later running attempt of a reaped task un-archives its row", async () => {
+      const { host, store } = await reapedAndStored(new AgentTimeline());
+      try {
+        await apply(
+          store,
+          host.mapRuntimeNotification(
+            harnessMessage([harnessBinding({ attempt: 2, sessionFile: "/tmp/reaped.jsonl" })]),
+          ),
+        );
+        expect(await listed(store)).toEqual([
+          { id: task("a"), status: "running", archived: false },
+          { id: task("c"), status: "running", archived: false },
+        ]);
+      } finally {
+        host.close();
+      }
+    });
+  });
   test.each([
     ["unknown status", harnessMessage([harnessBinding({ status: "unknown" })])],
     ["duplicate taskId", harnessMessage([harnessBinding(), harnessBinding()])],
+    ["reaped and bound", harnessMessage([harnessBinding()], [harnessBinding().taskId])],
+    ["invalid reaped task", harnessMessage([], ["task-a"])],
   ])("drops a malformed harness snapshot without rows or readers: %s", (_, message) => {
     const { subagents, childSessions } = createPiExtensionHost().mapRuntimeNotification(message)!;
     expect({ subagents, childSessions }).toEqual({ subagents: [] });
