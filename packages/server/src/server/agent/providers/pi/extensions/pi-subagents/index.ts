@@ -76,6 +76,21 @@ function noticeStatus(header: string) {
   return outcome as "completed" | "failed" | undefined;
 }
 
+function rowStatus(
+  row: z.infer<typeof Row>,
+  failed: boolean,
+  workflow: boolean,
+): "running" | "canceled" | "completed" | "failed" {
+  if (workflow) {
+    if (row.detached) return "running";
+    if (row.interrupted) return "canceled";
+    return (row.success ?? row.exitCode === 0) ? "completed" : "failed";
+  }
+  if (failed || row.success === false || (row.success !== true && row.exitCode !== 0))
+    return "failed";
+  return "completed";
+}
+
 export const piSubagents: PiExtension = {
   id: "pi-subagents",
   createSession: () => {
@@ -117,17 +132,7 @@ export const piSubagents: PiExtension = {
           title: row.agent,
           description,
           toolCallId: owner,
-          status: workflow
-            ? row.detached
-              ? "running"
-              : row.interrupted
-                ? "canceled"
-                : (row.success ?? row.exitCode === 0)
-                  ? "completed"
-                  : "failed"
-            : failed || row.success === false || (row.success !== true && row.exitCode !== 0)
-              ? "failed"
-              : "completed",
+          status: rowStatus(row, failed, workflow),
         });
         if (row.sessionFile && rememberSession(id, row.sessionFile)) {
           childSessions.push({ id, file: row.sessionFile });
@@ -182,37 +187,17 @@ export const piSubagents: PiExtension = {
         ],
       };
     };
-    const mapSpawn = (call: PiExtensionToolCall) => {
-      const resume = Args.safeParse(call.args);
-      if (resume.success && resume.data.action === "resume")
-        return mapResume(call, resume.data.message ?? resume.data.task);
-      const rawArgs = Args.safeParse(call.args);
-      const workflow =
-        rawArgs.success &&
-        rawArgs.data.async === false &&
-        Boolean(rawArgs.data.workflowScript || rawArgs.data.workflow);
-      const projected = projectSubagentToolPresentation(call);
-      if (projected?.managed || (!workflow && !projected)) return undefined;
-      const args = {
-        data: workflow
-          ? {
-              agent: "workflow",
-              task: rawArgs.data.workflow ?? "Workflow",
-              async: false,
-            }
-          : projected!.args,
-      };
-      const detail = projected?.detail ?? {
-        type: "sub_agent" as const,
-        subAgentType: args.data.agent,
-        description: args.data.task,
-        log: extractTextFromToolResult(call.result)?.trim() ?? "",
-      };
+    const mapSpawnResult = (
+      call: PiExtensionToolCall,
+      args: { agent: string; task: string; async?: boolean },
+      detail: NonNullable<ReturnType<typeof projectSubagentToolPresentation>>["detail"],
+      workflow: boolean,
+    ) => {
       const base = {
         type: "upsert" as const,
         id: call.callId,
-        title: args.data.agent,
-        description: args.data.task,
+        title: args.agent,
+        description: args.task,
         toolCallId: call.callId,
       };
       if (call.status === "running")
@@ -230,7 +215,7 @@ export const piSubagents: PiExtension = {
       if (details.data.results.length === 0 && workflow)
         return { detail, subagents: [{ ...base, status: call.status }] };
       if (details.data.runId) callsByRun.set(details.data.runId, call.callId);
-      if (details.data.results.length === 0 && (details.data.asyncId || args.data.async)) {
+      if (details.data.results.length === 0 && (details.data.asyncId || args.async)) {
         rememberAsyncRun(details.data, call);
         return {
           detail,
@@ -247,11 +232,36 @@ export const piSubagents: PiExtension = {
         ...collectRows(
           call.callId,
           details.data.results,
-          args.data.task,
+          args.task,
           call.status === "failed" && !workflow,
           workflow,
         ),
       };
+    };
+    const mapSpawn = (call: PiExtensionToolCall) => {
+      const rawArgs = Args.safeParse(call.args);
+      if (rawArgs.success && rawArgs.data.action === "resume")
+        return mapResume(call, rawArgs.data.message ?? rawArgs.data.task);
+      const workflow =
+        rawArgs.success &&
+        rawArgs.data.async === false &&
+        Boolean(rawArgs.data.workflowScript || rawArgs.data.workflow);
+      const projected = projectSubagentToolPresentation(call);
+      if (projected?.managed || (!workflow && !projected)) return undefined;
+      const args = workflow
+        ? {
+            agent: "workflow",
+            task: rawArgs.data.workflow ?? "Workflow",
+            async: false,
+          }
+        : projected!.args;
+      const detail = projected?.detail ?? {
+        type: "sub_agent" as const,
+        subAgentType: args.agent,
+        description: args.task,
+        log: extractTextFromToolResult(call.result)?.trim() ?? "",
+      };
+      return mapSpawnResult(call, args, detail, workflow);
     };
     return {
       mapRuntimeNotification(message) {
