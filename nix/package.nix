@@ -31,6 +31,8 @@ let
       fetchNpmDeps
       nodejs_22
       npmDepsHash
+      procps
+      stdenv
       version
       ;
   };
@@ -69,6 +71,7 @@ buildNpmPackage rec {
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [
     autoPatchelfHook
+    procps
   ];
 
   buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
@@ -114,6 +117,7 @@ buildNpmPackage rec {
     # Build all server packages in dependency order (defined in package.json)
     npm run build:server
     wait "$pty_pid"
+
     # The web UI is its own derivation, rebuilt only when the app or its packages change.
     mkdir -p packages/server/dist/server
     cp -r ${webUi} packages/server/dist/server/web-ui
@@ -133,8 +137,14 @@ buildNpmPackage rec {
     node scripts/trace-daemon.mjs > daemon-files.txt
     while IFS= read -r path; do
       [ -z "$path" ] && continue
-      mkdir -p "$out/lib/paseo/$(dirname "$path")"
-      cp -a "$path" "$out/lib/paseo/$path"
+      target="$out/lib/paseo/$path"
+      if [ -d "$path" ] && [ ! -L "$path" ]; then
+        mkdir -p "$target"
+        cp -a "$path/." "$target/"
+      else
+        mkdir -p "$(dirname "$target")"
+        cp -a "$path" "$target"
+      fi
     done < daemon-files.txt
 
     # Shell hooks invoke the retained CLI bin directly, without a system Node.
@@ -156,6 +166,7 @@ buildNpmPackage rec {
       ${procpsPath}
 
     mkdir -p "$out/lib/paseo/node_modules/@taugoust"
+    rm -rf "$out/lib/paseo/node_modules/@taugoust/pi-terminal"
     ln -sfn ${piTerminal} "$out/lib/paseo/node_modules/@taugoust/pi-terminal"
     bash nix/scripts/install-extras.sh "$out/lib/paseo"
 

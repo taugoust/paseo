@@ -1,5 +1,4 @@
 import type { Logger } from "pino";
-
 import type { ForgeService } from "../services/forge-service.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
@@ -8,6 +7,7 @@ import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./authorization/index.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import type { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
@@ -58,7 +58,11 @@ export interface ArchiveDependencies {
   // archived is the last reference to its backing directory, and to break a
   // same-cwd tie in favor of the worktree-kind record when archiving by path.
   listActiveWorkspaces: () => Promise<ActiveWorkspaceRef[]>;
-  archiveWorkspaceRecord: (workspaceId: string, archivedAt: string) => Promise<void>;
+  archiveWorkspaceRecord: (
+    workspaceId: string,
+    archivedAt: string,
+    context?: { caller?: DaemonCaller },
+  ) => Promise<void>;
   emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
@@ -144,6 +148,11 @@ export async function archiveByScope(
   return createWorkspaceArchive(dependencies).archive(request);
 }
 
+export interface ArchiveActorOptions {
+  actorAgentId?: string;
+  caller?: DaemonCaller;
+}
+
 export type ArchiveWorkspaceContentsDependencies = Pick<
   ArchiveDependencies,
   "agentManager" | "agentStorage" | "killTerminalsForWorkspace" | "sessionLogger"
@@ -213,7 +222,7 @@ export async function archiveWorkspaceContents(
   dependencies: ArchiveWorkspaceContentsDependencies,
   workspaceId: string,
   archivedAt: string,
-  options: { actorAgentId?: string; admitted: ReadonlySet<string> },
+  options: ArchiveActorOptions & { admitted: ReadonlySet<string> },
 ): Promise<Set<string>> {
   const { archivedAgents, agentIdsToArchive } = await listWorkspaceAgents(
     dependencies,
@@ -223,11 +232,15 @@ export async function archiveWorkspaceContents(
   if (unadmitted) throw new UnadmittedWorkspaceAgentError(unadmitted);
   const [agentResults, [terminalResult]] = await Promise.all([
     Promise.allSettled(
-      agentIdsToArchive.map((agentId) =>
-        dependencies.agentManager.getAgent(agentId)
-          ? dependencies.agentManager.archiveAgent(agentId, archivedAt, options)
-          : dependencies.agentManager.archiveSnapshot(agentId, archivedAt, options),
-      ),
+      agentIdsToArchive.map((agentId) => {
+        if (dependencies.agentManager.getAgent(agentId)) {
+          return dependencies.agentManager.archiveAgent(agentId, archivedAt, options);
+        }
+        return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, {
+          actorAgentId: options.actorAgentId,
+          admitted: options.admitted,
+        });
+      }),
     ),
     Promise.allSettled([dependencies.killTerminalsForWorkspace(workspaceId)]),
   ]);

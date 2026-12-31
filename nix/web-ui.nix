@@ -6,6 +6,8 @@
   fetchNpmDeps,
   nodejs_22,
   npmDepsHash,
+  procps,
+  stdenv,
   version,
 }:
 let
@@ -22,6 +24,7 @@ buildNpmPackage {
   inherit version src;
 
   nodejs = nodejs_22;
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ procps ];
   # Same name and hash as the daemon package's dependencies, so both share one store path.
   npmDeps = fetchNpmDeps {
     name = "paseo-${version}-npm-deps";

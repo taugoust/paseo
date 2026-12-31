@@ -1,4 +1,5 @@
 import pino from "pino";
+import path from "node:path";
 import { DaemonConfigStore } from "../../daemon-config-store.js";
 import { PluginService } from "../index.js";
 
@@ -32,7 +33,10 @@ export function createPluginTestStore(
  */
 export function bindTestSessionHost(service: PluginService): PluginService {
   service.bindPaseoSessionHost({
-    sendPluginNotification: () => ({ status: "delivered" }),
+    describeHost: () => ({ id: "plugin-test", label: "plugin-test" }),
+    async sendPluginNotification() {
+      return { status: "delivered" };
+    },
     async attachPluginSocket(_pluginId, socket) {
       const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
       socket.on("message", (data) => {
@@ -67,7 +71,9 @@ export function bindTestSessionHost(service: PluginService): PluginService {
 export function createPluginTestService(
   home: string,
   plugins: DirectoryPluginConfigs = {},
-  dependencies: ConstructorParameters<typeof PluginService>[3] = {},
+  dependencies: ConstructorParameters<typeof PluginService>[3] = {
+    dataDirectory: path.join(home, "plugin-data"),
+  },
 ): PluginService {
   return bindTestSessionHost(
     new PluginService(

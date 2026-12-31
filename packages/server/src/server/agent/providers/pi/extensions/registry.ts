@@ -1,3 +1,4 @@
+import { piCodemode } from "./codemode/index.js";
 import { piAskUser } from "./pi-ask-user/index.js";
 import { piProgress } from "./pi-progress.js";
 import { piSubagents } from "./pi-subagents/index.js";
@@ -19,6 +20,7 @@ export const piExtensions = [
   tintinwebPiSubagents,
   gotgenesPiSubagents,
   piMcpAdapter, // MCP tool identity and proxy names
+  piCodemode, // Script source, nested calls and output on one card
   rpivTodo,
   piExampleTodo,
   piGoalX,
