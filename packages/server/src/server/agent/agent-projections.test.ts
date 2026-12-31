@@ -107,6 +107,18 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
   };
 }
 
+it("projects a Pi harness worker's own agent as background, its harness row being the entry", () => {
+  const worker = createManagedAgent({
+    labels: {
+      "paseo.parent-agent-id": "parent",
+      "paseo.harness-task-id": "subagent-task-aaaaaaaaaaaaaaaaaaaaaaaa",
+    },
+  });
+  expect(toAgentPayload(worker).background).toBe(true);
+  expect(toAgentPayload(createManagedAgent({ labels: { "paseo.parent-agent-id": "parent" } })))
+    .not.toHaveProperty("background");
+});
+
 it("projects the daemon-owned active turn identity", () => {
   expect(toAgentPayload(createManagedAgent({ lifecycle: "running" })).activeTurn).toEqual({
     turnId: "test-turn-id",
