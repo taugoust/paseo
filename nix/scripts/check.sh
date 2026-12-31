@@ -29,6 +29,7 @@ mocked_tests=(
 node --experimental-test-module-mocks --test --test-concurrency=1 "${mocked_tests[@]}"
 node --test auto-workspace-title.test.mjs
 node native-tool-error.test.mjs "$pi_dist/native-tool-error.js"
+node native-subagent-links.test.mjs "$pi_dist/extensions/pi-subagents/native-subagent-links.js"
 node tool-error-content.test.mjs "$build/packages/protocol/dist/tool-call-display.js"
 node pi-web-search-detail.test.mjs "$pi_dist/tool-call-mapper.js"
 node pi-questionnaire-adapter.test.mjs "$build" questionnaire-input.json
@@ -79,6 +80,7 @@ pi_tests=(
 pi_pattern="$(IFS='|'; echo "${pi_tests[*]}")"
 vitest --exclude "**/*.e2e.test.ts" "${pi_suites[@]}" -t "$pi_pattern"
 vitest src/server/agent/providers/pi/harness-worker.test.ts
+vitest src/server/agent/providers/pi/extensions/pi-subagents/index.test.ts
 vitest src/server/agent/agent-manager.test.ts -t "with silent=|turns an agent starts on its own|retries an interrupt after|keeps an unsettled run tracked"
 
 npm test --workspace=@getpaseo/builtin-plugins -- \
@@ -86,5 +88,5 @@ npm test --workspace=@getpaseo/builtin-plugins -- \
 npm test --workspace=@getpaseo/plugin -- src/shared
 (cd packages/cli && node ../../node_modules/vitest/vitest.mjs run --no-file-parallelism --maxWorkers=1 src/commands/terminal/ls.test.ts)
 npm test --workspace=@getpaseo/app -- \
-  src/components/markdown/renderer.test.ts src/components/synced-loader-state.test.ts
+  src/components/markdown/renderer.test.ts src/components/synced-loader-state.test.ts src/subagents/select.test.ts
 vitest src/server/plugins/compiler.test.ts src/server/plugins/usage-sources/index.test.ts

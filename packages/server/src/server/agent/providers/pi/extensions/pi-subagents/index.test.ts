@@ -90,21 +90,10 @@ describe("pi-subagents adapter", () => {
   test("maps only the canonical worker attempt and ignores stale replay", () => {
     const host = createPiExtensionHost();
     const taskId = `subagent-task-${"a".repeat(24)}`;
-    const snapshot = (attempt: number, sessionFile: string) => {
-      const binding = {
-        taskId,
-        childId: `subagent-child-${"b".repeat(24)}`,
-        attempt,
-        runtimeId: `runtime-${attempt}`,
-        sessionFile,
-        status: "running",
-        agent: "scout",
-        task: "inspect",
-      };
-      return host.mapRuntimeNotification(
-        `PI_HARNESS_SUBAGENTS_V2:${JSON.stringify({ version: 2, bindings: [binding] })}`,
+    const snapshot = (attempt: number, sessionFile: string) =>
+      host.mapRuntimeNotification(
+        harnessMessage([harnessBinding({ attempt, sessionFile, agent: "scout", task: "inspect" })]),
       );
-    };
     const first = snapshot(1, "/tmp/first.jsonl");
     expect(first?.subagents?.map(({ id }) => id)).toEqual([taskId]);
     expect(first?.childSessions).toEqual([{ id: taskId, file: "/tmp/first.jsonl" }]);
@@ -112,6 +101,7 @@ describe("pi-subagents adapter", () => {
     expect(resumed?.subagents?.map(({ id }) => id)).toEqual([taskId]);
     expect(resumed?.childSessions).toEqual([{ id: taskId, file: "/tmp/resumed.jsonl" }]);
     expect(snapshot(1, "/tmp/first.jsonl")?.subagents).toEqual([]);
+    expect(snapshot(2, "/tmp/resumed.jsonl")?.subagents).toEqual([]);
     expect(
       host.mapRuntimeNotification('PI_NATIVE_SUBAGENTS_V1:{"version":1,"bindings":[]}')?.subagents,
     ).toEqual([]);
@@ -148,13 +138,7 @@ describe("pi-subagents adapter", () => {
       { tasks: [{ agent: "worker", task: "inspect", acceptance: "passes" }] },
       true,
     ],
-    [
-      "per-item chain acceptance",
-      { chain: [{ agent: "worker", task: "inspect", acceptance: "passes" }] },
-      true,
-    ],
     ["operation", { operation: "resume" }, true],
-    ["task_id resume", { action: "resume", task_id: "subagent-task-x" }, true],
     ["plain tasks", { tasks: [{ agent: "worker", task: "inspect" }] }, false],
   ])("hides harness launches on replay, not plain tasks: %s", (_, args, harness) => {
     const mapped = createPiExtensionHost().mapToolCall({

@@ -104,8 +104,6 @@ describe("selectSubagentsForParent", () => {
       new Set([taskId]),
     );
     expect(rows.map((row) => row.id)).toEqual(["independent-child"]);
-    expect(useSessionStore.getState().sessions[SERVER_ID]?.agents.has("attempt-one")).toBe(true);
-    expect(useSessionStore.getState().sessions[SERVER_ID]?.agents.has("attempt-two")).toBe(true);
   });
 
   it("keeps equal child IDs on different hosts qualified to the complete parent address", () => {

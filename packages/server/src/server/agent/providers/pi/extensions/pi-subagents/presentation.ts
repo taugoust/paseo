@@ -23,24 +23,18 @@ export interface SubagentPresentationCall {
   args: unknown;
   result: PiToolResult;
 }
-// Harness launches carry acceptance (single, or per tasks/chain item); plain pi-subagents calls don't.
-function hasItemAcceptance(items: unknown) {
-  return (
+// Harness launches carry acceptance (single, or per tasks/chain item) or resume by operation.
+function isHarnessLaunch(args: unknown): boolean {
+  if (typeof args !== "object" || args === null) return false;
+  const record = args as Record<string, unknown>;
+  const hasItemAcceptance = (items: unknown) =>
     Array.isArray(items) &&
-    items.some((item) => typeof item === "object" && item !== null && "acceptance" in item)
-  );
-}
-
-function isManagedSubagentCall(call: SubagentPresentationCall, args: Record<string, unknown>) {
+    items.some((item) => typeof item === "object" && item !== null && "acceptance" in item);
   return (
-    /::paseo-child::\d+$/.test(call.callId) ||
-    Object.hasOwn(args, "acceptance") ||
-    Object.hasOwn(args, "operation") ||
-    hasItemAcceptance(args.tasks) ||
-    hasItemAcceptance(args.chain) ||
-    (args.action === "resume" && Object.hasOwn(args, "task_id")) ||
-    ("_paseoWorkAgent" in args && args._paseoWorkAgent === true) ||
-    (typeof call.result === "object" && call.result?.details?.tui_subagent === true)
+    Object.hasOwn(record, "acceptance") ||
+    record.operation === "resume" ||
+    hasItemAcceptance(record.tasks) ||
+    hasItemAcceptance(record.chain)
   );
 }
 
@@ -53,11 +47,15 @@ export function projectSubagentToolPresentation(call: SubagentPresentationCall):
     }
   | undefined {
   if (call.toolName !== "subagent") return;
-  const rawArgs =
-    typeof call.args === "object" && call.args !== null
-      ? (call.args as Record<string, unknown>)
-      : {};
-  if (isManagedSubagentCall(call, rawArgs)) {
+  if (
+    /::paseo-child::\d+$/.test(call.callId) ||
+    isHarnessLaunch(call.args) ||
+    (typeof call.args === "object" &&
+      call.args !== null &&
+      "_paseoWorkAgent" in call.args &&
+      call.args._paseoWorkAgent === true) ||
+    (typeof call.result === "object" && call.result?.details?.tui_subagent === true)
+  ) {
     const { _paseoWorkAgent: _, ...args } = (call.args ?? {}) as Record<string, unknown>;
     return {
       managed: true,

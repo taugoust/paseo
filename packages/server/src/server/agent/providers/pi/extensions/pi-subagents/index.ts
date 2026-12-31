@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { extractTextFromToolResult } from "../../tool-call-mapper.js";
 import { projectSubagentToolPresentation } from "./presentation.js";
 import type { PiExtension, PiExtensionToolCall, PiExtensionToolMapping } from "../contract.js";
-import { createNativeSubagentMapper } from "./native-subagent-links.js";
+import {
+  createHarnessSubagentMapper,
+  createNativeSubagentMapper,
+} from "./native-subagent-links.js";
 
 const Args = z
   .object({
@@ -74,7 +77,8 @@ export const piSubagents: PiExtension = {
   createSession: () => {
     const callsByRun = new Map<string, string>();
     const readSessions = new Set<string>();
-    const mapNativeRuntimeNotification = createNativeSubagentMapper();
+    const mapNativeRuntimeNotification = createNativeSubagentMapper(readSessions);
+    const mapHarnessRuntimeNotification = createHarnessSubagentMapper();
     // Pi resumes append to the source transcript, but each attempt has its own timeline reader.
     const rememberSession = (id: string, file: string) => {
       const key = JSON.stringify([id, file]);
@@ -210,7 +214,7 @@ export const piSubagents: PiExtension = {
     };
     return {
       mapRuntimeNotification(message) {
-        return mapNativeRuntimeNotification(message);
+        return mapNativeRuntimeNotification(message) ?? mapHarnessRuntimeNotification(message);
       },
       mapToolCall(call) {
         // Work Agents owns bridge workers; keep the normal tool timeline mapper.
